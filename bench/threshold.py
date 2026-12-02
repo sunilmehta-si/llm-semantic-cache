@@ -73,12 +73,13 @@ def main(argv=None):
     with httpx.Client(base_url=a.embed_url, timeout=120) as c:
         vecs = embed_all(c, a.model, texts)
     index = {t: i for i, t in enumerate(texts)}
-    sims = [float(vecs[index[pr["q1"]]] @ vecs[index[pr["q2"]]]) for pr in pairs]
+    # Rounded before the sweep, so the stored similarities reproduce the stored rows exactly.
+    sims = [round(float(vecs[index[pr["q1"]]] @ vecs[index[pr["q2"]]]), 4) for pr in pairs]
     labels = [int(pr["label"]) for pr in pairs]
     rows = sweep(sims, labels)
     result = {"pairs_file": a.pairs.name, "model": a.model, "pairs": len(pairs), "same_meaning": sum(labels),
               "texts_embedded": len(texts), "embed_seconds": round(time.perf_counter() - start, 1), "rows": rows,
-              "similarities": [round(s, 4) for s in sims], "labels": labels}
+              "similarities": sims, "labels": labels}
     print(f"{a.model} on {a.pairs.name}: {len(pairs)} pairs, {sum(labels)} same meaning", file=sys.stderr)
     print(table(rows))
     if a.out:
