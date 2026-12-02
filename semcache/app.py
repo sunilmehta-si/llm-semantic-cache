@@ -1,0 +1,181 @@
+"""The proxy: POST /v1/chat/completions, answered from the cache when it can be and by the model when it cannot.
+
+Order of checks for one request:
+  1. bypass rules (streaming, tools, sampling, Cache-Control: no-cache, ...) -> straight to the model
+  2. exact match on scope + normalised question                           -> stored answer, no embedding call
+  3. embed the question, closest stored question in the same scope
+     with cosine similarity >= threshold                                  -> stored answer
+  4. miss: one call to the model per identical in-flight request (single-flight), through the circuit breakers
+     and the fallback; a complete answer (finish_reason "stop") is stored
+If the embedding server fails, the request is answered by the model as if the cache were not there (fail open).
+"""
+import json
+import time
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+from .breaker import CircuitBreaker
+from .config import Settings
+from .embed import EmbedError, OpenAIEmbedder
+from .keys import bypass_reason, cache_key
+from .metrics import Metrics
+from .singleflight import SingleFlight
+from .store import MemoryStore, RedisStore
+from .upstream import NoUpstream, Reply, Target, Upstream
+
+
+def storable(reply: Reply) -> str | None:
+    """Why this answer must not be cached, or None when it may be."""
+    if reply.status != 200:
+        return "status"
+    try:
+        doc = reply.json()
+        choices = doc["choices"]
+    except (ValueError, KeyError, TypeError):
+        return "bad-json"
+    if not choices:
+        return "bad-json"
+    for c in choices:
+        if c.get("finish_reason") != "stop":
+            return "finish-reason"     # cut off by max_tokens, a content filter, or a tool call
+        if (c.get("message") or {}).get("tool_calls"):
+            return "tool-calls"
+    return None
+
+
+def build_upstream(s: Settings, metrics: Metrics) -> Upstream:
+    targets = [Target("primary", httpx.AsyncClient(base_url=s.upstream_url, timeout=s.upstream_timeout),
+                      CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds))]
+    if s.fallback_url:
+        targets.append(Target("fallback", httpx.AsyncClient(base_url=s.fallback_url, timeout=s.upstream_timeout),
+                              CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds), s.fallback_model))
+    return Upstream(targets, lambda name, outcome: metrics.upstream.labels(name, outcome).inc())
+
+
+def build_store(s: Settings):
+    if s.store == "redis":
+        import redis.asyncio as aioredis
+        return RedisStore(aioredis.from_url(s.redis_url), s.ttl_seconds)
+    return MemoryStore(s.ttl_seconds, s.max_entries)
+
+
+def create_app(settings: Settings | None = None, *, embedder=None, store=None, upstream=None,
+               metrics: Metrics | None = None) -> FastAPI:
+    s = settings or Settings.from_env()
+    m = metrics or Metrics()
+    embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout)
+    store = store or build_store(s)
+    upstream = upstream or build_upstream(s, m)
+    if upstream.on_result is None:
+        upstream.on_result = lambda name, outcome: m.upstream.labels(name, outcome).inc()
+    flight = SingleFlight()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        await upstream.aclose()
+        await store.aclose()
+        if hasattr(embedder, "aclose"):
+            await embedder.aclose()
+
+    app = FastAPI(title="llm-semantic-cache", lifespan=lifespan)
+    app.state.settings, app.state.metrics, app.state.store, app.state.flight = s, m, store, flight
+
+    def answer(reply: Reply, result: str, extra: dict | None = None) -> Response:
+        headers = {"x-semcache": result, "x-semcache-upstream": reply.upstream, **(extra or {})}
+        return Response(reply.body, status_code=reply.status, media_type=reply.content_type, headers=headers)
+
+    def cached(entry, result: str, similarity: float) -> Response:
+        m.requests.labels(result).inc()
+        usage = entry.response.get("usage") or {}
+        m.tokens_saved.inc(int(usage.get("completion_tokens") or 0))
+        headers = {"x-semcache": result, "x-semcache-similarity": f"{similarity:.4f}",
+                   "x-semcache-age": str(int(time.time() - entry.created))}
+        return JSONResponse(entry.response, headers=headers)
+
+    async def forward(body: dict, reason: str) -> Response:
+        m.requests.labels("bypass").inc()
+        m.bypass.labels(reason).inc()
+        try:
+            reply = await upstream.chat(body)
+        except NoUpstream as e:
+            return unavailable(e)
+        return answer(reply, "bypass", {"x-semcache-bypass": reason})
+
+    def unavailable(e: Exception) -> Response:
+        return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
+                            headers={"retry-after": str(int(s.breaker_reset_seconds))})
+
+    @app.post("/v1/chat/completions")
+    async def chat(request: Request):
+        try:
+            body = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request"}}, 400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
+        reason = bypass_reason(body, s.max_temperature, request.headers)
+        if reason:
+            return await forward(body, reason)
+
+        key = cache_key(body)
+        start = time.perf_counter()
+        entry = await store.get(key.exact)
+        if entry is not None:
+            return cached(entry, "exact", 1.0)
+        try:
+            vec = await embedder.embed(key.question)
+        except EmbedError:
+            return await forward(body, "embed-error")
+        found = await store.search(key.scope, vec)
+        m.lookup.observe(time.perf_counter() - start)
+        if found is not None:
+            m.similarity.observe(found[1])
+            if found[1] >= s.threshold:
+                return cached(found[0], "semantic", found[1])
+
+        async def generate() -> Reply:
+            reply = await upstream.chat(body)
+            why = storable(reply)
+            if why is None:
+                await store.put(key, vec, reply.json())
+                m.stored.inc()
+            else:
+                m.not_stored.labels(why).inc()
+            return reply
+
+        try:
+            reply, shared = await flight.do(key.exact, generate)
+        except NoUpstream as e:
+            m.requests.labels("miss").inc()
+            return unavailable(e)
+        m.requests.labels("miss").inc()
+        if shared:
+            m.shared.inc()
+        return answer(reply, "miss", {"x-semcache-shared": "1"} if shared else None)
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    async def readyz():
+        try:
+            await store.ping()
+        except Exception as e:  # any store failure means not ready
+            return JSONResponse({"status": "store unavailable", "error": type(e).__name__}, status_code=503)
+        return {"status": "ready"}
+
+    @app.get("/metrics")
+    async def metrics_endpoint():
+        for t in upstream.targets:
+            m.breaker.labels(t.name).set(1 if t.breaker.state == "open" else 0)
+        if isinstance(store, MemoryStore):
+            m.entries.set(await store.size())
+        return Response(generate_latest(m.registry), media_type=CONTENT_TYPE_LATEST)
+
+    return app

@@ -1,0 +1,39 @@
+"""A circuit breaker per upstream.
+
+closed:    requests go through; consecutive failures are counted.
+open:      after `failures` consecutive failures, requests skip this upstream for `reset_after` seconds, so a dead
+           model server costs one fast decision instead of a timeout per request.
+half-open: after that, one trial request goes through. Success closes the breaker; failure opens it again.
+"""
+import time
+
+
+class CircuitBreaker:
+    def __init__(self, failures: int, reset_after: float, clock=time.monotonic):
+        self.failures, self.reset_after, self.clock = failures, reset_after, clock
+        self.count = 0
+        self.opened_at: float | None = None
+        self.trial = False
+
+    @property
+    def state(self) -> str:
+        if self.opened_at is None:
+            return "closed"
+        return "half-open" if self.clock() - self.opened_at >= self.reset_after else "open"
+
+    def allow(self) -> bool:
+        s = self.state
+        if s == "closed":
+            return True
+        if s == "half-open" and not self.trial:
+            self.trial = True
+            return True
+        return False
+
+    def success(self):
+        self.count, self.opened_at, self.trial = 0, None, False
+
+    def failure(self):
+        self.count += 1
+        if self.trial or self.count >= self.failures:
+            self.opened_at, self.trial = self.clock(), False

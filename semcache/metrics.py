@@ -1,0 +1,28 @@
+"""Prometheus metrics. Each app gets its own registry, so tests and multiple apps in one process do not collide."""
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
+
+
+class Metrics:
+    def __init__(self):
+        r = self.registry = CollectorRegistry()
+        self.requests = Counter("semcache_requests_total", "Chat requests by cache result", ["result"], registry=r)
+        self.bypass = Counter("semcache_bypass_total", "Requests sent straight to the model, by reason", ["reason"],
+                              registry=r)
+        self.upstream = Counter("semcache_upstream_requests_total", "Calls to each upstream by outcome",
+                                ["upstream", "outcome"], registry=r)
+        self.shared = Counter("semcache_singleflight_shared_total",
+                              "Misses that waited for an identical in-flight request instead of calling the model",
+                              registry=r)
+        self.stored = Counter("semcache_stored_total", "Answers written to the cache", registry=r)
+        self.not_stored = Counter("semcache_not_stored_total", "Answers not cached, by reason", ["reason"], registry=r)
+        self.tokens_saved = Counter("semcache_tokens_saved_total",
+                                    "Completion tokens served from the cache instead of generated", registry=r)
+        self.similarity = Histogram("semcache_best_similarity", "Cosine similarity of the closest stored question",
+                                    buckets=(0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.92, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99,
+                                             1.0), registry=r)
+        self.lookup = Histogram("semcache_lookup_seconds", "Time to embed and search, per cacheable request",
+                                buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5),
+                                registry=r)
+        self.breaker = Gauge("semcache_breaker_open", "1 while an upstream's circuit breaker is open", ["upstream"],
+                             registry=r)
+        self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

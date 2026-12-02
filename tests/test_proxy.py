@@ -1,0 +1,238 @@
+import asyncio
+
+import pytest
+
+from tests.conftest import Harness, completion
+
+Q = "How long do I have to return an item?"
+PARAPHRASE = "What's the return window for an item?"
+OTHER = "How long does shipping take?"
+
+
+def angles(h: Harness):
+    h.embedder.set(Q, 0.0)
+    h.embedder.set(PARAPHRASE, 10.0)   # cosine 0.985: same meaning
+    h.embedder.set(OTHER, 30.0)        # cosine 0.866: related, different question
+
+
+async def test_first_request_goes_to_the_model_and_the_repeat_is_an_exact_hit(store_kind):
+    h = Harness(store_kind)
+    r1 = await h.ask(Q)
+    assert r1.status_code == 200 and r1.headers["x-semcache"] == "miss"
+    r2 = await h.ask("  how long do I have to RETURN an item?  ")   # case and spacing are normalised
+    assert r2.headers["x-semcache"] == "exact"
+    assert r2.json()["choices"][0]["message"]["content"] == "It is 30 days."
+    assert h.primary.calls == 1
+    assert h.embedder.calls == 1          # an exact hit needs no embedding
+
+
+async def test_a_paraphrase_above_the_threshold_is_a_semantic_hit(store_kind):
+    h = Harness(store_kind)
+    angles(h)
+    await h.ask(Q)
+    r = await h.ask(PARAPHRASE)
+    assert r.headers["x-semcache"] == "semantic"
+    assert float(r.headers["x-semcache-similarity"]) == pytest.approx(0.9848, abs=1e-3)
+    assert h.primary.calls == 1
+    assert h.metric("semcache_tokens_saved_total") == 7
+
+
+async def test_a_related_question_below_the_threshold_goes_to_the_model(store_kind):
+    h = Harness(store_kind)
+    angles(h)
+    await h.ask(Q)
+    r = await h.ask(OTHER)
+    assert r.headers["x-semcache"] == "miss"
+    assert h.primary.calls == 2
+    assert h.metric("semcache_best_similarity_count") == 1   # the near-miss is recorded for threshold tuning
+
+
+async def test_the_threshold_is_the_boundary(store_kind):
+    h = Harness(store_kind, threshold=0.86)
+    angles(h)
+    await h.ask(Q)
+    assert (await h.ask(OTHER)).headers["x-semcache"] == "semantic"   # 0.866 >= 0.86
+
+
+async def test_the_same_question_under_another_system_prompt_never_matches(store_kind):
+    h = Harness(store_kind)
+    await h.ask(Q, system="You are a support bot for Shop A.")
+    r = await h.ask(Q, system="You are a support bot for Shop B.")
+    assert r.headers["x-semcache"] == "miss"
+    assert h.primary.calls == 2
+
+
+async def test_the_same_question_after_a_different_conversation_never_matches(store_kind):
+    h = Harness(store_kind)
+    shoes = [{"role": "user", "content": "I bought shoes."}, {"role": "assistant", "content": "Great."}]
+    sofa = [{"role": "user", "content": "I bought a sofa."}, {"role": "assistant", "content": "Great."}]
+    await h.ask(Q, history=shoes)
+    assert (await h.ask(Q, history=sofa)).headers["x-semcache"] == "miss"
+    assert (await h.ask(Q, history=shoes)).headers["x-semcache"] == "exact"
+
+
+async def test_model_and_max_tokens_are_part_of_the_scope(store_kind):
+    h = Harness(store_kind)
+    await h.ask(Q)
+    assert (await h.ask(Q, model="other")).headers["x-semcache"] == "miss"
+    assert (await h.ask(Q, max_tokens=5)).headers["x-semcache"] == "miss"
+
+
+@pytest.mark.parametrize("fields,headers,reason", [
+    ({"stream": True}, None, "stream"),
+    ({"temperature": 0.7}, None, "temperature"),
+    ({"tools": [{"type": "function", "function": {"name": "f"}}]}, None, "tools"),
+    ({"n": 2}, None, "n"),
+    ({}, {"cache-control": "no-cache"}, "no-cache-header"),
+])
+async def test_requests_that_must_not_be_cached_go_straight_to_the_model(fields, headers, reason):
+    h = Harness()
+    for _ in range(2):
+        r = await h.ask(Q, headers=headers, **fields)
+        assert r.headers["x-semcache"] == "bypass"
+        assert r.headers["x-semcache-bypass"] == reason
+    assert h.primary.calls == 2
+    assert h.embedder.calls == 0
+    assert await h.store.size() == 0
+    assert h.metric("semcache_bypass_total", reason=reason) == 2
+
+
+async def test_a_request_without_temperature_is_sampled_so_it_is_not_cached():
+    h = Harness()
+    body = {"model": "m", "messages": [{"role": "user", "content": Q}]}   # OpenAI's default temperature is 1
+    r = await h.http.post("/v1/chat/completions", json=body)
+    assert r.headers["x-semcache-bypass"] == "temperature"
+
+
+async def test_a_cut_off_answer_is_not_stored(store_kind):
+    h = Harness(store_kind)
+    h.primary.doc = completion("It is 3", finish="length")
+    await h.ask(Q)
+    assert (await h.ask(Q)).headers["x-semcache"] == "miss"
+    assert h.metric("semcache_not_stored_total", reason="finish-reason") == 2
+
+
+async def test_an_error_is_passed_through_and_not_stored(store_kind):
+    h = Harness(store_kind)
+    h.primary.status = 400
+    r = await h.ask(Q)
+    assert r.status_code == 400
+    assert h.metric("semcache_not_stored_total", reason="status") == 1
+    assert await h.store.size() == 0
+
+
+async def test_answers_expire_after_the_ttl():
+    h = Harness(ttl_seconds=60)
+    h.store.clock = h.clock
+    await h.ask(Q)
+    h.clock.t += 59
+    assert (await h.ask(Q)).headers["x-semcache"] == "exact"
+    h.clock.t += 2
+    assert (await h.ask(Q)).headers["x-semcache"] == "miss"
+
+
+async def test_the_memory_store_drops_the_oldest_answer_when_full():
+    h = Harness(max_entries=2)
+    for q in ("q1", "q2", "q3"):
+        await h.ask(q)
+    assert await h.store.size() == 2
+    assert (await h.ask("q1")).headers["x-semcache"] == "miss"
+    assert (await h.ask("q3")).headers["x-semcache"] == "exact"
+
+
+async def test_fifty_identical_misses_at_once_make_one_model_call(store_kind):
+    h = Harness(store_kind)
+    h.primary.delay = 0.05
+    rs = await asyncio.gather(*(h.ask(Q) for _ in range(50)))
+    assert {r.status_code for r in rs} == {200}
+    assert h.primary.calls == 1
+    assert sum(r.headers.get("x-semcache-shared") == "1" for r in rs) == 49
+    assert h.metric("semcache_singleflight_shared_total") == 49
+    assert h.app.state.flight.in_flight() == 0
+
+
+async def test_a_failed_call_is_shared_too_and_the_next_request_tries_again():
+    h = Harness()
+    h.primary.delay, h.primary.status = 0.05, 500
+    rs = await asyncio.gather(*(h.ask(Q) for _ in range(10)))
+    assert {r.status_code for r in rs} == {500}
+    assert h.primary.calls == 1
+    h.primary.status = 200
+    assert (await h.ask(Q)).status_code == 200
+    assert h.primary.calls == 2
+
+
+async def test_when_the_embedding_server_fails_the_cache_steps_aside():
+    h = Harness()
+    h.embedder.fail = True
+    r = await h.ask(Q)
+    assert r.status_code == 200
+    assert r.headers["x-semcache-bypass"] == "embed-error"
+    assert h.primary.calls == 1
+
+
+async def test_the_breaker_opens_after_repeated_failures_and_the_fallback_answers():
+    h = Harness(fallback=True)
+    h.primary.raise_error = True
+    for i in range(3):
+        r = await h.ask(f"q{i}")
+        assert r.status_code == 200 and r.headers["x-semcache-upstream"] == "fallback"
+    assert h.primary.calls == 3
+    r = await h.ask("q4")                       # breaker open: the primary is not even tried
+    assert r.headers["x-semcache-upstream"] == "fallback"
+    assert h.primary.calls == 3
+    assert h.fallback.bodies[-1]["model"] == "small-model"
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="breaker-open") == 1
+    metrics = (await h.http.get("/metrics")).text
+    assert 'semcache_breaker_open{upstream="primary"} 1.0' in metrics
+
+
+async def test_the_breaker_lets_one_trial_through_after_the_reset_time_and_closes_on_success():
+    h = Harness(fallback=True)
+    h.primary.raise_error = True
+    for i in range(3):
+        await h.ask(f"q{i}")
+    h.primary.raise_error = False
+    h.clock.t += 30
+    r = await h.ask("q-trial")
+    assert r.headers["x-semcache-upstream"] == "primary"
+    assert (await h.ask("q-next")).headers["x-semcache-upstream"] == "primary"
+
+
+async def test_with_every_breaker_open_the_answer_is_503_with_retry_after():
+    h = Harness()
+    h.primary.status = 503
+    for i in range(3):
+        assert (await h.ask(f"q{i}")).status_code == 503
+    r = await h.ask("q-after")
+    assert r.status_code == 503
+    assert r.headers["retry-after"] == "30"
+    assert h.primary.calls == 3
+
+
+async def test_a_429_is_retried_on_the_fallback_but_a_400_is_not():
+    h = Harness(fallback=True)
+    h.primary.status = 429
+    assert (await h.ask("a")).headers["x-semcache-upstream"] == "fallback"
+    h.primary.status = 400
+    r = await h.ask("b")
+    assert r.status_code == 400 and r.headers["x-semcache-upstream"] == "primary"
+    assert h.fallback.calls == 1
+
+
+async def test_a_body_that_is_not_json_is_a_400():
+    h = Harness()
+    r = await h.http.post("/v1/chat/completions", content=b"{", headers={"content-type": "application/json"})
+    assert r.status_code == 400
+
+
+async def test_health_readiness_and_metrics():
+    h = Harness()
+    assert (await h.http.get("/healthz")).json() == {"status": "ok"}
+    assert (await h.http.get("/readyz")).json() == {"status": "ready"}
+    await h.ask(Q)
+    await h.ask(Q)
+    text = (await h.http.get("/metrics")).text
+    assert 'semcache_requests_total{result="miss"} 1.0' in text
+    assert 'semcache_requests_total{result="exact"} 1.0' in text
+    assert "semcache_entries 1.0" in text

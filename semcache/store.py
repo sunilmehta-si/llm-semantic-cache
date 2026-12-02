@@ -1,0 +1,157 @@
+"""Where answers live: in process memory, or in Redis 8 (strings for the answers, a vector set per scope).
+
+Both stores answer the same three questions: is this exact request stored, which stored question in this scope is
+closest in meaning, and store this one. Vectors are unit length, so a dot product is the cosine similarity.
+"""
+import asyncio
+import json
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+
+import numpy as np
+
+from .keys import CacheKey
+
+
+@dataclass
+class Entry:
+    scope: str
+    question: str
+    response: dict
+    created: float
+
+
+class MemoryStore:
+    """One process, no persistence. Holds at most max_entries answers; the oldest go first."""
+
+    def __init__(self, ttl: float, max_entries: int, clock=time.time):
+        self.ttl, self.max_entries, self.clock = ttl, max_entries, clock
+        self.entries: OrderedDict[str, Entry] = OrderedDict()
+        self.vectors: dict[str, np.ndarray] = {}
+        self.scopes: dict[str, list[str]] = {}
+        self._matrix: dict[str, np.ndarray] = {}
+
+    def _live(self, e: Entry | None) -> bool:
+        return e is not None and self.clock() - e.created < self.ttl
+
+    def _drop(self, exact: str):
+        e = self.entries.pop(exact, None)
+        self.vectors.pop(exact, None)
+        if e is not None:
+            self.scopes[e.scope].remove(exact)
+            self._matrix.pop(e.scope, None)
+            if not self.scopes[e.scope]:
+                del self.scopes[e.scope]
+
+    async def get(self, exact: str) -> Entry | None:
+        e = self.entries.get(exact)
+        if e is not None and not self._live(e):
+            self._drop(exact)
+            return None
+        return e
+
+    async def search(self, scope: str, vec: np.ndarray) -> tuple[Entry, float] | None:
+        keys = self.scopes.get(scope)
+        if not keys:
+            return None
+        keys = list(keys)  # a put while the worker thread runs must not shift the rows under it
+        m = self._matrix.get(scope)
+        if m is None:
+            m = self._matrix[scope] = np.stack([self.vectors[k] for k in keys])
+        # A big scope is a matrix-vector product over every entry: CPU work that would stall every other request
+        # on the event loop, so past a few thousand rows it runs on a worker thread.
+        sims = await asyncio.to_thread(np.dot, m, vec) if len(keys) > 2000 else m @ vec
+        for i in np.argsort(-sims):
+            e = self.entries.get(keys[i])
+            if self._live(e):
+                return e, float(sims[i])
+        return None
+
+    async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
+        if key.exact in self.entries:
+            self._drop(key.exact)
+        self.entries[key.exact] = Entry(key.scope, key.question, response, self.clock())
+        self.vectors[key.exact] = vec.astype(np.float32)
+        self.scopes.setdefault(key.scope, []).append(key.exact)
+        self._matrix.pop(key.scope, None)
+        while len(self.entries) > self.max_entries:
+            self._drop(next(iter(self.entries)))
+
+    async def size(self) -> int:
+        return len(self.entries)
+
+    async def ping(self):
+        pass
+
+    async def aclose(self):
+        pass
+
+
+class RedisStore:
+    """Shared by every replica. Answers are strings with a TTL; each scope's questions are a Redis 8 vector set.
+
+    Vector sets have no per-element TTL, so an element whose answer has expired is removed when a search finds it,
+    and the whole set expires once its scope sees no new answers for ttl seconds. Vectors are stored unquantised
+    (NOQUANT) so the similarity compared against the threshold is the exact cosine.
+    """
+
+    def __init__(self, client, ttl: int, prefix: str = "semcache"):
+        self.r, self.ttl, self.prefix = client, int(ttl), prefix
+
+    def _ek(self, exact: str) -> str:
+        return f"{self.prefix}:e:{exact}"
+
+    def _vk(self, scope: str) -> str:
+        return f"{self.prefix}:v:{scope}"
+
+    @staticmethod
+    def _entry(raw) -> Entry | None:
+        if raw is None:
+            return None
+        d = json.loads(raw)
+        return Entry(d["scope"], d["question"], d["response"], d["created"])
+
+    async def get(self, exact: str) -> Entry | None:
+        return self._entry(await self.r.get(self._ek(exact)))
+
+    async def search(self, scope: str, vec: np.ndarray) -> tuple[Entry, float] | None:
+        try:
+            res = await self.r.execute_command("VSIM", self._vk(scope), "FP32", vec.astype(np.float32).tobytes(),
+                                               "WITHSCORES", "COUNT", 5)
+        except Exception as e:  # the set does not exist yet
+            if "key does not exist" in str(e).lower() or "no such key" in str(e).lower():
+                return None
+            raise
+        if not res:
+            return None
+        pairs = res.items() if isinstance(res, dict) else zip(res[::2], res[1::2], strict=True)
+        for elem, score in pairs:
+            elem = elem.decode() if isinstance(elem, bytes) else elem
+            e = await self.get(elem)
+            if e is None:
+                await self.r.execute_command("VREM", self._vk(scope), elem)
+                continue
+            return e, 2.0 * float(score) - 1.0  # VSIM scores are (1 + cosine) / 2
+        return None
+
+    async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
+        doc = json.dumps({"scope": key.scope, "question": key.question, "response": response, "created": time.time()})
+        vk = self._vk(key.scope)
+        async with self.r.pipeline(transaction=True) as p:
+            p.set(self._ek(key.exact), doc, ex=self.ttl)
+            p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
+            p.expire(vk, self.ttl)
+            await p.execute()
+
+    async def size(self) -> int:
+        n = 0
+        async for _ in self.r.scan_iter(match=f"{self.prefix}:e:*", count=1000):
+            n += 1
+        return n
+
+    async def ping(self):
+        await self.r.ping()
+
+    async def aclose(self):
+        await self.r.aclose()
