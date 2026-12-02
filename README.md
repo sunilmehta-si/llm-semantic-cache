@@ -89,8 +89,47 @@ measures that. It embeds question pairs labelled by people (same meaning or not)
 answer with the wrong stored answer.
 
 ```bash
-python bench/threshold.py --pairs pairs.jsonl --embed-url http://localhost:11434 --model all-minilm
+python bench/fetch_pairs.py data/                      # QQP and PAWS as pairs.jsonl (needs pyarrow)
+python -m bench.threshold --pairs data/qqp.jsonl --embed-url http://localhost:11434 --model all-minilm \
+    --out results/all-minilm-qqp.json
 ```
+
+### Results (2 models, 2 pair sets, through Ollama's `/v1/embeddings`)
+
+Questions are sent as the cache sends them: raw text, no task prefix. Similarities are rounded to 4
+decimals. Full sweeps, with every pair's similarity, in [results/](results/).
+
+**Quora Question Pairs** (40,430 real question pairs, 36.8% labelled duplicates): what a cache sees.
+
+| threshold | all-minilm: paraphrases hit | all-minilm: different questions hit | nomic-embed-text: paraphrases hit | nomic-embed-text: different questions hit |
+|---:|---:|---:|---:|---:|
+| 0.90 | 42.2% | 6.4% | 52.8% | 9.5% |
+| 0.95 | 20.7% | 1.9% | 25.6% | 2.3% |
+| 0.98 | 7.7% | 0.4% | 9.6% | 0.5% |
+
+**PAWS** (8,000 pairs made of the same words, 44.2% same meaning): "flights from A to B" against "flights from
+B to A".
+
+| threshold | all-minilm: paraphrases hit | all-minilm: different meaning hit | nomic-embed-text: paraphrases hit | nomic-embed-text: different meaning hit |
+|---:|---:|---:|---:|---:|
+| 0.90 | 94.9% | 91.7% | 98.8% | 97.4% |
+| 0.95 | 87.1% | 76.6% | 93.3% | 86.2% |
+| 0.98 | 63.8% | 45.1% | 76.4% | 55.7% |
+
+What this says:
+
+- **There is no threshold that is both useful and safe.** On QQP at 0.95, all-minilm answers 1 paraphrase in 5
+  from the cache, and 1.9% of genuinely different questions get someone else's answer. Of the pairs it would
+  serve, 86.4% really were the same question, so about 1 cached answer in 7 is for a different question.
+- **Embeddings barely see word order.** On PAWS the share of hits that are right stays within a few points of
+  the 44% base rate at every threshold, for both models: a swapped "from" and "to" looks like the same question.
+  A semantic cache is unsafe where order or a single word carries the answer (routes, who-did-what, negation)
+  unless something checks the match.
+- **The bigger model is not safer.** nomic-embed-text (274 MB) scores everything a little higher than
+  all-minilm (46 MB): more paraphrases hit at a given threshold and more wrong questions too.
+
+That is why the default threshold is 0.95, why the exact-match path runs first, why every hit is labelled with
+its similarity, and why `semcache_best_similarity` is exported: the right threshold depends on the traffic.
 
 ## Tests
 
