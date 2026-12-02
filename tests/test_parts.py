@@ -115,3 +115,11 @@ async def test_the_redis_store_drops_a_vector_whose_answer_expired():
     await store.r.delete(store._ek(k.exact))          # what the TTL does
     assert await store.search(k.scope, unit([1.0, 0.0])) is None
     assert await store.r.execute_command("VCARD", store._vk(k.scope)) == 0
+
+
+async def test_a_redis_scope_set_expires_with_its_answers():
+    store = make_store("redis", ttl=120)
+    k = cache_key(body("a"))
+    await store.put(k, unit([1.0, 0.0]), {"answer": "a"})
+    assert 0 < await store.r.ttl(store._vk(k.scope)) <= 120
+    assert 0 < await store.r.ttl(store._ek(k.exact)) <= 120

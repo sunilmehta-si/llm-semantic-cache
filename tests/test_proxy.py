@@ -236,3 +236,44 @@ async def test_health_readiness_and_metrics():
     assert 'semcache_requests_total{result="miss"} 1.0' in text
     assert 'semcache_requests_total{result="exact"} 1.0' in text
     assert "semcache_entries 1.0" in text
+
+
+async def test_an_answer_that_calls_a_tool_is_not_stored():
+    h = Harness()
+    doc = completion()
+    doc["choices"][0]["message"]["tool_calls"] = [{"id": "c1", "type": "function", "function": {"name": "f"}}]
+    h.primary.doc = doc
+    await h.ask(Q)
+    assert h.metric("semcache_not_stored_total", reason="tool-calls") == 1
+    assert await h.store.size() == 0
+
+
+async def test_response_format_and_stop_are_part_of_the_scope():
+    h = Harness()
+    await h.ask(Q)
+    assert (await h.ask(Q, response_format={"type": "json_object"})).headers["x-semcache"] == "miss"
+    assert (await h.ask(Q, stop=["\n"])).headers["x-semcache"] == "miss"
+    assert (await h.ask(Q, user="someone-else")).headers["x-semcache"] == "exact"
+
+
+async def test_a_big_scope_is_searched_on_a_worker_thread(monkeypatch):
+    import semcache.store as store_mod
+    h = Harness(max_entries=5000)
+    calls = []
+    real = store_mod.asyncio.to_thread
+
+    async def spy(fn, *args):
+        calls.append(fn)
+        return await real(fn, *args)
+
+    monkeypatch.setattr(store_mod.asyncio, "to_thread", spy)
+    from semcache.keys import cache_key
+    from tests.test_parts import body
+    vec = await h.embedder.embed("x")
+    for i in range(2000):
+        await h.store.put(cache_key(body(f"q{i}", system="You are a support bot.")), vec, completion())
+    await h.ask("first search: 2,000 entries, on the event loop")
+    assert calls == []
+    await h.store.put(cache_key(body("q2000", system="You are a support bot.")), vec, completion())
+    await h.ask("second search: 2,002 entries, on a thread")
+    assert len(calls) == 1
