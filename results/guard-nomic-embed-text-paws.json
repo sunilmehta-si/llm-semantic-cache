@@ -1,0 +1,70 @@
+{
+ "pairs_file": "paws.jsonl",
+ "model": "nomic-embed-text",
+ "threshold": 0.95,
+ "pairs": 8000,
+ "same_meaning": 3536,
+ "rows": [
+  {
+   "checks": [],
+   "hits": 3300,
+   "false_hits": 3847,
+   "hit_rate": 0.9332579185520362,
+   "false_hit_rate": 0.8617831541218638,
+   "precision": 0.4617321953267105
+  },
+  {
+   "checks": [
+    "numbers"
+   ],
+   "hits": 3279,
+   "false_hits": 3827,
+   "hit_rate": 0.9273190045248869,
+   "false_hit_rate": 0.8573028673835126,
+   "precision": 0.46144103574444134
+  },
+  {
+   "checks": [
+    "negation"
+   ],
+   "hits": 3298,
+   "false_hits": 3843,
+   "hit_rate": 0.9326923076923077,
+   "false_hit_rate": 0.8608870967741935,
+   "precision": 0.4618400784203893
+  },
+  {
+   "checks": [
+    "numbers",
+    "negation"
+   ],
+   "hits": 3277,
+   "false_hits": 3823,
+   "hit_rate": 0.9267533936651584,
+   "false_hit_rate": 0.8564068100358423,
+   "precision": 0.46154929577464787
+  },
+  {
+   "checks": [
+    "order"
+   ],
+   "hits": 3074,
+   "false_hits": 3322,
+   "hit_rate": 0.869343891402715,
+   "false_hit_rate": 0.7441756272401434,
+   "precision": 0.48061288305190747
+  },
+  {
+   "checks": [
+    "numbers",
+    "negation",
+    "order"
+   ],
+   "hits": 3051,
+   "false_hits": 3298,
+   "hit_rate": 0.8628393665158371,
+   "false_hit_rate": 0.7387992831541219,
+   "precision": 0.48054811781382895
+  }
+ ]
+}

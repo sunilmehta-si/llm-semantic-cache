@@ -1,0 +1,70 @@
+{
+ "pairs_file": "qqp.jsonl",
+ "model": "nomic-embed-text",
+ "threshold": 0.95,
+ "pairs": 40430,
+ "same_meaning": 14885,
+ "rows": [
+  {
+   "checks": [],
+   "hits": 3809,
+   "false_hits": 586,
+   "hit_rate": 0.25589519650655024,
+   "false_hit_rate": 0.022939909962810725,
+   "precision": 0.8666666666666667
+  },
+  {
+   "checks": [
+    "numbers"
+   ],
+   "hits": 3771,
+   "false_hits": 535,
+   "hit_rate": 0.25334229089687604,
+   "false_hit_rate": 0.020943433157173615,
+   "precision": 0.8757547607988853
+  },
+  {
+   "checks": [
+    "negation"
+   ],
+   "hits": 3780,
+   "false_hits": 571,
+   "hit_rate": 0.2539469264360094,
+   "false_hit_rate": 0.022352710902329223,
+   "precision": 0.8687658009652953
+  },
+  {
+   "checks": [
+    "numbers",
+    "negation"
+   ],
+   "hits": 3742,
+   "false_hits": 521,
+   "hit_rate": 0.2513940208263352,
+   "false_hit_rate": 0.020395380700724212,
+   "precision": 0.8777855969974196
+  },
+  {
+   "checks": [
+    "order"
+   ],
+   "hits": 3762,
+   "false_hits": 568,
+   "hit_rate": 0.2527376553577427,
+   "false_hit_rate": 0.022235271090232923,
+   "precision": 0.8688221709006928
+  },
+  {
+   "checks": [
+    "numbers",
+    "negation",
+    "order"
+   ],
+   "hits": 3695,
+   "false_hits": 503,
+   "hit_rate": 0.2482364796775277,
+   "false_hit_rate": 0.019690741828146407,
+   "precision": 0.8801810385898047
+  }
+ ]
+}

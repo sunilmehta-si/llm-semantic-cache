@@ -60,3 +60,52 @@ def test_readme_prose_numbers():
                 a, n = row(load("all-minilm", data), t), row(load(model, data), t)
                 assert n["hit_rate"] >= a["hit_rate"] and n["false_hit_rate"] >= a["false_hit_rate"]
     assert re.search(r"default threshold is 0\.95", readme)
+
+
+GUARDS = {(m, d): ROOT / f"results/guard-{m}-{d}.json" for m, d in RUNS}
+NAMES = {(): "none", ("numbers",): "`numbers`", ("negation",): "`negation`",
+         ("numbers", "negation"): "`numbers,negation`", ("order",): "same words, other order *",
+         ("numbers", "negation", "order"): "`numbers,negation` + order *"}
+
+
+def guard(model, data):
+    return {tuple(r["checks"]): r for r in json.loads(GUARDS[(model, data)].read_text())["rows"]}
+
+
+@pytest.mark.parametrize("key", GUARDS)
+def test_each_guard_file_starts_from_its_threshold_run(key):
+    g, res = json.loads(GUARDS[key].read_text()), load(*key)
+    assert g["threshold"] == 0.95 and g["pairs"] == res["pairs"] and g["model"] == res["model"]
+    none, t = guard(*key)[()], row(res, 0.95)
+    assert none["hits"] == t["hits"] and none["false_hits"] == t["false_hits"]   # no checks: the plain sweep
+    for r in guard(*key).values():                                              # a check only ever removes hits
+        assert r["hits"] <= none["hits"] and r["false_hits"] <= none["false_hits"]
+
+
+def test_readme_guard_tables_match_the_results():
+    readme = (ROOT / "README.md").read_text().split("## The guard", 1)[1]
+    for data, title in (("qqp", "**Quora Question Pairs** at 0.95"), ("paws", "**PAWS** at 0.95")):
+        section = readme.split(title, 1)[1]
+        a, n = guard("all-minilm", data), guard("nomic-embed-text", data)
+        for checks, name in NAMES.items():
+            x, y = a[checks], n[checks]
+            want = (f"| {name} | {pct(x['hit_rate'])} | {pct(x['false_hit_rate'])} | {pct(x['precision'])} "
+                    f"| {pct(y['hit_rate'])} | {pct(y['false_hit_rate'])} | {pct(y['precision'])} |")
+            assert want in section, want
+
+
+def refused_share(rows, checks, field):
+    return 1 - rows[checks][field] / rows[()][field]
+
+
+def test_readme_guard_prose_numbers():
+    both, order = ("numbers", "negation"), ("order",)
+    a, n = guard("all-minilm", "qqp"), guard("nomic-embed-text", "qqp")
+    assert round(1 / refused_share(a, both, "false_hits")) == 7           # "1 in 7 (all-minilm)"
+    assert round(1 / refused_share(n, both, "false_hits")) == 9           # "1 in 9 (nomic-embed-text)"
+    assert refused_share(a, both, "hits") < 0.02 and refused_share(n, both, "hits") < 0.02   # "under 2%"
+    for model in ("all-minilm", "nomic-embed-text"):
+        p = guard(model, "paws")
+        assert 0.135 <= refused_share(p, order, "false_hits") < 0.165         # "14 to 16% of the wrong hits"
+        assert 0.065 <= refused_share(p, order, "hits") < 0.075               # "about 7% of the right ones"
+        assert p[order]["precision"] < 0.5                                   # "stays under 50%"

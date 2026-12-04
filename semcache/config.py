@@ -2,6 +2,8 @@
 import os
 from dataclasses import dataclass, fields
 
+from .guard import parse as parse_guard
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -11,6 +13,7 @@ class Settings:
     embed_url: str = "http://localhost:8001"       # serves POST /v1/embeddings
     embed_model: str = "BAAI/bge-small-en-v1.5"
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
+    guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
     ttl_seconds: int = 3600
     store: str = "memory"                          # memory or redis
     redis_url: str = "redis://localhost:6379/0"
@@ -33,6 +36,7 @@ class Settings:
         s = cls(**values)
         if not 0.0 < s.threshold <= 1.0:
             raise ValueError(f"SEMCACHE_THRESHOLD must be in (0, 1], got {s.threshold}")
+        parse_guard(s.guard)
         if s.store not in ("memory", "redis"):
             raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {s.store!r}")
         return s

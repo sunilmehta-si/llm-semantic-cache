@@ -1,0 +1,70 @@
+{
+ "pairs_file": "paws.jsonl",
+ "model": "all-minilm",
+ "threshold": 0.95,
+ "pairs": 8000,
+ "same_meaning": 3536,
+ "rows": [
+  {
+   "checks": [],
+   "hits": 3079,
+   "false_hits": 3419,
+   "hit_rate": 0.8707579185520362,
+   "false_hit_rate": 0.765905017921147,
+   "precision": 0.4738381040320099
+  },
+  {
+   "checks": [
+    "numbers"
+   ],
+   "hits": 3063,
+   "false_hits": 3407,
+   "hit_rate": 0.8662330316742082,
+   "false_hit_rate": 0.7632168458781362,
+   "precision": 0.4734157650695518
+  },
+  {
+   "checks": [
+    "negation"
+   ],
+   "hits": 3077,
+   "false_hits": 3417,
+   "hit_rate": 0.8701923076923077,
+   "false_hit_rate": 0.7654569892473119,
+   "precision": 0.4738219895287958
+  },
+  {
+   "checks": [
+    "numbers",
+    "negation"
+   ],
+   "hits": 3061,
+   "false_hits": 3405,
+   "hit_rate": 0.8656674208144797,
+   "false_hit_rate": 0.7627688172043011,
+   "precision": 0.47339931951747605
+  },
+  {
+   "checks": [
+    "order"
+   ],
+   "hits": 2858,
+   "false_hits": 2885,
+   "hit_rate": 0.8082579185520362,
+   "false_hit_rate": 0.6462813620071685,
+   "precision": 0.49764931220616404
+  },
+  {
+   "checks": [
+    "numbers",
+    "negation",
+    "order"
+   ],
+   "hits": 2840,
+   "false_hits": 2871,
+   "hit_rate": 0.8031674208144797,
+   "false_hit_rate": 0.6431451612903226,
+   "precision": 0.49728593941516375
+  }
+ ]
+}
