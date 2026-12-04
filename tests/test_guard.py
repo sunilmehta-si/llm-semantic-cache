@@ -1,0 +1,82 @@
+import pytest
+
+from semcache.config import Settings
+from semcache.guard import conflict, parse, tokens
+from tests.conftest import Harness
+
+BOTH = ("numbers", "negation")
+
+
+def test_tokens_split_contractions_into_not():
+    assert tokens("Why can't I log in?") == ["why", "ca", "not", "i", "log", "in"]
+    assert tokens("Costs 1,200.50 USD") == ["costs", "1,200.50", "usd"]
+
+
+@pytest.mark.parametrize("asked, stored, want", [
+    ("Tax brackets for 2024", "Tax brackets for 2025", "numbers"),
+    ("Is 1,000 enough?", "Is 1000 enough?", None),                       # same number, other spelling
+    ("Top 10 laptops", "Best laptops", "numbers"),
+    ("Can I cancel my order?", "Can I not cancel my order?", "negation"),
+    ("Why doesn't it start?", "Why does it start?", "negation"),
+    ("Why won't it start?", "Why doesn't it start?", None),             # both negate
+    ("Flights from Paris to Rome", "Flights from Rome to Paris", None),  # word order: not a word check
+])
+def test_conflict(asked, stored, want):
+    assert conflict(asked, stored, BOTH) == want
+
+
+def test_only_the_named_checks_run():
+    assert conflict("Tax brackets for 2024", "Tax brackets for 2025", ("negation",)) is None
+    assert conflict("Can I cancel?", "Can I not cancel?", ()) is None
+
+
+def test_parse_reads_a_comma_list_and_rejects_unknown_checks():
+    assert parse("") == ()
+    assert parse(" numbers , negation ") == BOTH
+    with pytest.raises(ValueError, match="order"):
+        parse("numbers,order")
+
+
+def test_from_env_validates_the_guard():
+    assert Settings.from_env({"SEMCACHE_GUARD": "numbers"}).guard == "numbers"
+    assert Settings.from_env({}).guard == ""                             # off by default
+    with pytest.raises(ValueError, match="spelling"):
+        Settings.from_env({"SEMCACHE_GUARD": "spelling"})
+
+
+Y24, Y25 = "Tax brackets for 2024", "Tax brackets for 2025"
+
+
+async def test_a_guarded_semantic_hit_goes_to_the_model_and_is_counted(store_kind):
+    h = Harness(store_kind, guard="numbers,negation")
+    h.embedder.set(Y24, 0.0)
+    h.embedder.set(Y25, 5.0)                       # cosine 0.996: above the threshold
+    await h.ask(Y24)
+    r = await h.ask(Y25)
+    assert r.headers["x-semcache"] == "miss"
+    assert h.primary.calls == 2
+    assert h.metric("semcache_guard_refused_total", check="numbers") == 1
+    assert h.metric("semcache_requests_total", result="miss") == 2
+    assert (await h.ask(Y25)).headers["x-semcache"] == "exact"   # its own answer was stored
+
+
+async def test_without_the_guard_the_same_pair_is_a_semantic_hit(store_kind):
+    h = Harness(store_kind)
+    h.embedder.set(Y24, 0.0)
+    h.embedder.set(Y25, 5.0)
+    await h.ask(Y24)
+    assert (await h.ask(Y25)).headers["x-semcache"] == "semantic"
+    assert h.metric("semcache_guard_refused_total", check="numbers") == 0
+
+
+async def test_a_paraphrase_passes_the_guard(store_kind):
+    h = Harness(store_kind, guard="numbers,negation")
+    h.embedder.set("How long do I have to return an item?", 0.0)
+    h.embedder.set("What's the return window for an item?", 10.0)
+    await h.ask("How long do I have to return an item?")
+    assert (await h.ask("What's the return window for an item?")).headers["x-semcache"] == "semantic"
+
+
+def test_an_unknown_check_stops_the_app_from_starting():
+    with pytest.raises(ValueError, match="SEMCACHE_GUARD"):
+        Harness("memory", guard="order")

@@ -17,6 +17,9 @@ class Metrics:
         self.not_stored = Counter("semcache_not_stored_total", "Answers not cached, by reason", ["reason"], registry=r)
         self.tokens_saved = Counter("semcache_tokens_saved_total",
                                     "Completion tokens served from the cache instead of generated", registry=r)
+        self.guarded = Counter("semcache_guard_refused_total",
+                               "Semantic hits refused because the questions differ in a way the guard checks",
+                               ["check"], registry=r)
         self.similarity = Histogram("semcache_best_similarity", "Cosine similarity of the closest stored question",
                                     buckets=(0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.92, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99,
                                              1.0), registry=r)

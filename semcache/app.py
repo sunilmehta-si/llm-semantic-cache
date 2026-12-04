@@ -21,6 +21,8 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from .breaker import CircuitBreaker
 from .config import Settings
 from .embed import EmbedError, OpenAIEmbedder
+from .guard import conflict
+from .guard import parse as parse_guard
 from .keys import bypass_reason, cache_key
 from .metrics import Metrics
 from .singleflight import SingleFlight
@@ -67,6 +69,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                metrics: Metrics | None = None) -> FastAPI:
     s = settings or Settings.from_env()
     m = metrics or Metrics()
+    guards = parse_guard(s.guard)
     embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout)
     store = store or build_store(s)
     upstream = upstream or build_upstream(s, m)
@@ -136,7 +139,10 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         if found is not None:
             m.similarity.observe(found[1])
             if found[1] >= s.threshold:
-                return cached(found[0], "semantic", found[1])
+                why = conflict(key.question, found[0].question, guards)
+                if why is None:
+                    return cached(found[0], "semantic", found[1])
+                m.guarded.labels(why).inc()
 
         async def generate() -> Reply:
             reply = await upstream.chat(body)
