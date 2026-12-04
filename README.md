@@ -18,7 +18,8 @@ client ──> semcache ──exact or close-enough match──> stored answer  
 2. **Exact match.** Same scope, same question after lower-casing and collapsing whitespace. No embedding call.
 3. **Semantic match.** The question is embedded (any `POST /v1/embeddings` server) and compared, by cosine
    similarity, with the questions stored **in the same scope**. At or above `SEMCACHE_THRESHOLD` the stored answer
-   is returned with `x-semcache: semantic` and `x-semcache-similarity`.
+   is returned with `x-semcache: semantic` and `x-semcache-similarity`, unless the guard (`SEMCACHE_GUARD`, off by
+   default; see [The guard](#the-guard)) finds the two questions differ in a number or a negation: then it is a miss.
 4. **Miss.** The request goes to the model. A complete answer (`finish_reason: stop`, no tool calls) is stored; an
    error or a cut-off answer is not.
 
@@ -74,6 +75,7 @@ see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the 
 |---|---|
 | `semcache_requests_total{result}` | hit rate: exact, semantic, miss, bypass |
 | `semcache_bypass_total{reason}` | why requests skipped the cache |
+| `semcache_guard_refused_total{check}` | semantic hits the guard refused, by the check that refused them |
 | `semcache_best_similarity` | similarity of the closest stored question, hit or not: where to put the threshold |
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
@@ -127,6 +129,57 @@ What this says:
   unless something checks the match.
 - **The bigger model is not safer.** nomic-embed-text (274 MB) scores everything a little higher than
   all-minilm (46 MB): more paraphrases hit at a given threshold and more wrong questions too.
+
+## The guard
+
+An embedding hardly sees the one word that changes an answer. `SEMCACHE_GUARD` takes a comma-separated list of
+word checks that a semantic hit must also pass; a hit that fails one goes to the model as a miss and counts in
+`semcache_guard_refused_total{check}`. Exact hits are not checked.
+
+- `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025.
+- `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...).
+
+```bash
+SEMCACHE_GUARD=numbers,negation semcache ...
+```
+
+`bench/guard.py` replays the threshold benchmark's pairs at 0.95 through the guard (the pairs files from
+`bench/fetch_pairs.py`, the similarities from [results/](results/)):
+
+```bash
+python -m bench.guard --pairs data/qqp.jsonl --results results/all-minilm-qqp.json \
+    --out results/guard-all-minilm-qqp.json
+```
+
+**Quora Question Pairs** at 0.95 ("right" is the share of served pairs that were the same question):
+
+| checks | all-minilm: paraphrases hit | all-minilm: different questions hit | all-minilm: right | nomic-embed-text: paraphrases hit | nomic-embed-text: different questions hit | nomic-embed-text: right |
+|---|---:|---:|---:|---:|---:|---:|
+| none | 20.7% | 1.9% | 86.4% | 25.6% | 2.3% | 86.7% |
+| `numbers` | 20.6% | 1.7% | 87.7% | 25.3% | 2.1% | 87.6% |
+| `negation` | 20.6% | 1.9% | 86.6% | 25.4% | 2.2% | 86.9% |
+| `numbers,negation` | 20.4% | 1.6% | 87.9% | 25.1% | 2.0% | 87.8% |
+| same words, other order * | 20.4% | 1.8% | 86.6% | 25.3% | 2.2% | 86.9% |
+| `numbers,negation` + order * | 20.1% | 1.6% | 88.2% | 24.8% | 2.0% | 88.0% |
+
+**PAWS** at 0.95:
+
+| checks | all-minilm: paraphrases hit | all-minilm: different meaning hit | all-minilm: right | nomic-embed-text: paraphrases hit | nomic-embed-text: different meaning hit | nomic-embed-text: right |
+|---|---:|---:|---:|---:|---:|---:|
+| none | 87.1% | 76.6% | 47.4% | 93.3% | 86.2% | 46.2% |
+| `numbers` | 86.6% | 76.3% | 47.3% | 92.7% | 85.7% | 46.1% |
+| `negation` | 87.0% | 76.5% | 47.4% | 93.3% | 86.1% | 46.2% |
+| `numbers,negation` | 86.6% | 76.3% | 47.3% | 92.7% | 85.6% | 46.2% |
+| same words, other order * | 80.8% | 64.6% | 49.8% | 86.9% | 74.4% | 48.1% |
+| `numbers,negation` + order * | 80.3% | 64.3% | 49.7% | 86.3% | 73.9% | 48.1% |
+
+\* not a guard check: measured here to see whether a word check can catch reordering.
+
+- **On real questions it helps a little and costs little.** `numbers,negation` refuses 1 in 7 (all-minilm) or 1
+  in 9 (nomic-embed-text) of the hits for a different question, and under 2% of the paraphrase hits.
+- **No word check fixes word order.** Refusing pairs made of the same words in another order takes out 14 to 16%
+  of PAWS's wrong hits, but also about 7% of the right ones, and the share of served pairs that are right stays
+  under 50%. Telling "from A to B" from "from B to A" needs a model that reads both questions together.
 
 That is why the default threshold is 0.95, why the exact-match path runs first, why every hit is labelled with
 its similarity, and why `semcache_best_similarity` is exported: the right threshold depends on the traffic.
