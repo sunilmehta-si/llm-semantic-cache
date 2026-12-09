@@ -13,7 +13,7 @@ dependencies = [
   "uvicorn>=0.34,<1",
   "httpx>=0.28,<1",
   "numpy>=2,<3",
-  "redis>=6,<9",
+  "redis>=8.2.0,<9",
   "prometheus-client>=0.21,<1",
 ]
 

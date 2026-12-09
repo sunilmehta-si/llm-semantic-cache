@@ -19,7 +19,7 @@ pydantic_core==2.50.4
 Pygments==2.21.0
 pytest==9.2.0
 pytest-asyncio==1.5.0
-redis==8.1.0
+redis==8.2.0
 ruff==0.17.5
 starlette==1.10.0
 typing-inspection==0.4.5
