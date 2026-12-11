@@ -18,9 +18,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 14
-    ignore:
-      # pydantic pins an exact pydantic-core; it is updated through pydantic, never on its own.
-      - dependency-name: pydantic-core
+    groups:
+      # pydantic pins an exact pydantic-core (pydantic 2.14.4 needs pydantic-core 2.50.5), and both are pinned in
+      # requirements-tested.txt. An update of pydantic alone cannot install, so the pair moves in one pull request.
+      pydantic:
+        patterns: ["pydantic", "pydantic-core"]
   - package-ecosystem: docker
     directory: /
     schedule:
