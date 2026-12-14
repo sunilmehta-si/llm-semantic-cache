@@ -48,3 +48,15 @@ def test_every_secret_setting_is_hidden():
     from semcache.config import Settings
     hidden = {f.name for f in fields(Settings) if not f.repr}
     assert hidden == set(SECRETS)
+
+
+def test_serve_passes_the_graceful_timeout_to_uvicorn(monkeypatch):
+    import uvicorn
+
+    from semcache.__main__ import main
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    main(["serve", "--port", "9000", "--graceful-timeout", "12"])
+    assert seen["port"] == 9000 and seen["timeout_graceful_shutdown"] == 12.0
+    main([])
+    assert seen["port"] == 8080 and seen["timeout_graceful_shutdown"] == 25.0

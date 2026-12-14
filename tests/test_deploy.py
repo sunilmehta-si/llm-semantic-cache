@@ -63,3 +63,10 @@ def test_every_metric_the_alerts_use_is_exported():
     alerts = (ROOT / "deploy/alerts.yaml").read_text()
     used = set(re.findall(r"\b(semcache_[a-z_]+)\b", alerts))
     assert used and used <= names, used - names
+
+
+def test_shutdown_fits_in_the_grace_period():
+    grace = int(re.search(r"terminationGracePeriodSeconds: (\d+)", SEMCACHE).group(1))
+    pre_stop = int(re.search(r"sleep: \{seconds: (\d+)\}", SEMCACHE).group(1))
+    graceful = float(re.search(r'--graceful-timeout, "(\d+)"', SEMCACHE).group(1))
+    assert pre_stop + graceful < grace

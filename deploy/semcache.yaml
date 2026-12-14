@@ -37,7 +37,10 @@ spec:
       labels: {app.kubernetes.io/name: semcache}
     spec:
       automountServiceAccountToken: false
-      enableServiceLinks: false    # no host and port variables named after the namespace's Services
+      enableServiceLinks: false
+      # On shutdown: 5 s for the endpoint to leave every load balancer (preStop), then up to 25 s for requests in
+      # flight, long streams included, to finish (--graceful-timeout), inside the 35 s Kubernetes allows.
+      terminationGracePeriodSeconds: 35    # no host and port variables named after the namespace's Services
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -45,7 +48,10 @@ spec:
       containers:
         - name: semcache
           image: ghcr.io/sunilmehta-si/llm-semantic-cache:v0.3.0
-          args: [semcache, serve, --host, 0.0.0.0, --port, "8080"]
+          args: [semcache, serve, --host, 0.0.0.0, --port, "8080", --graceful-timeout, "25"]
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
           ports:
             - {name: http, containerPort: 8080}
           envFrom:

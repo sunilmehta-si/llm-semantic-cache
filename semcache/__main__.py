@@ -1,7 +1,8 @@
 """semcache: run the proxy, or check its settings. Settings come from SEMCACHE_* environment variables (see
 semcache/config.py).
 
-  semcache [serve] [--host H] [--port P]   run the proxy
+  semcache [serve] [--host H] [--port P] [--graceful-timeout S]
+                                           run the proxy
   semcache config                          print the settings in force (secrets shown only as set or not), check
                                            the API keys file, and exit 1 if anything would stop start-up
 """
@@ -47,6 +48,8 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--graceful-timeout", type=float, default=25.0,
+                   help="on SIGTERM, seconds to let requests in flight (streams included) finish (default 25)")
     a = p.parse_args(argv)
     import logging
 
@@ -57,7 +60,8 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     for name in unknown_variables():
         logging.getLogger("semcache").warning("%s is not a semcache setting and is ignored (a typo?)", name)
-    uvicorn.run(create_app(), host=a.host, port=a.port, log_level="info")
+    uvicorn.run(create_app(), host=a.host, port=a.port, log_level="info",
+                timeout_graceful_shutdown=a.graceful_timeout)
 
 
 if __name__ == "__main__":
