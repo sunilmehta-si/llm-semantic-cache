@@ -279,6 +279,29 @@ curl -s -H "Authorization: Bearer $SEMCACHE_ADMIN_TOKEN" localhost:8080/admin/lo
   -d '{"model":"m","temperature":0,"messages":[{"role":"user","content":"How long does shipping take?"}]}'
 ```
 
+## What it costs
+
+`bench/overhead.py` sends 1,000 requests per path, one at a time, through semcache in front of
+[hack/stub_server.py](hack/stub_server.py), which answers chat and embedding calls in well under a millisecond, so
+these are semcache's own costs (Darwin arm64, Python 3.14.7, Redis 8 on the same machine; [results/](results/)):
+
+| path | memory p50 | memory p99 | Redis p50 | Redis p99 |
+|---|---:|---:|---:|---:|
+| straight to the model server (no semcache) | 0.23 ms | 0.56 ms | 0.23 ms | 0.38 ms |
+| bypass: through semcache, not cacheable | 0.90 ms | 1.27 ms | 0.90 ms | 1.36 ms |
+| exact hit | 0.37 ms | 0.87 ms | 0.59 ms | 0.92 ms |
+| semantic hit | 0.99 ms | 1.41 ms | 1.78 ms | 2.90 ms |
+| semantic hit, 10,000 answers in the scope | 1.66 ms | 2.65 ms | 3.31 ms | 4.66 ms |
+| miss: embed, search, model, store | 2.42 ms | 3.21 ms | 7.34 ms | 9.96 ms |
+
+- **The hop is under a millisecond.** A bypass costs 0.67 ms more than going straight to the model server.
+- **An exact hit is cheaper than the hop.** 0.37 ms: one store read, no embedding, no model.
+- **A semantic hit costs about 1 ms in memory and 1.8 ms in Redis**, including a call to the stub embedding
+  server (a real embedding model adds its own time), and more with more answers in the scope to search: 1.7 ms
+  and 3.3 ms at 10,000.
+- **A miss adds 2.4 ms (memory) to 7.3 ms (Redis) to the model's own time**, measured with the 10,000 answers in
+  its scope: embedding, the search, and writing the answer.
+
 ## Choosing the threshold
 
 A semantic cache's failure is quiet: it answers a different question with confidence. `bench/threshold.py`

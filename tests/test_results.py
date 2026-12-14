@@ -109,3 +109,27 @@ def test_readme_guard_prose_numbers():
         assert 0.135 <= refused_share(p, order, "false_hits") < 0.165         # "14 to 16% of the wrong hits"
         assert 0.065 <= refused_share(p, order, "hits") < 0.075               # "about 7% of the right ones"
         assert p[order]["precision"] < 0.5                                   # "stays under 50%"
+
+
+def test_readme_cost_table_and_prose_match_the_overhead_results():
+    m = json.loads((ROOT / "results/overhead-memory.json").read_text())
+    r = json.loads((ROOT / "results/overhead-redis.json").read_text())
+    assert m["requests_per_path"] == r["requests_per_path"] == 1000
+    assert m["machine"] == r["machine"] == "Darwin arm64" and m["python"] == "3.14.7"
+    readme = (ROOT / "README.md").read_text()
+    section = readme.split("## What it costs", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in section.splitlines() if line.startswith("| ") and " ms |" in line]
+    order = ["direct", "bypass", "exact", "semantic", "semantic-10k", "miss"]
+    assert len(rows) == len(order)
+    for line, path in zip(rows, order, strict=True):
+        cells = [c.strip() for c in line.strip("|").split("|")][1:]
+        want = [f"{d['paths'][path][k]:.2f} ms" for d in (m, r) for k in ("p50_ms", "p99_ms")]
+        assert cells == want, (path, cells, want)
+    mp, rp = m["paths"], r["paths"]
+    assert f"A bypass costs {mp['bypass']['p50_ms'] - mp['direct']['p50_ms']:.2f} ms more" in section
+    assert mp["bypass"]["p50_ms"] - mp["direct"]["p50_ms"] < 1                     # "under a millisecond"
+    assert mp["exact"]["p50_ms"] < mp["bypass"]["p50_ms"] - mp["direct"]["p50_ms"]  # "cheaper than the hop"
+    assert f"{mp['exact']['p50_ms']:.2f} ms: one store read" in section
+    assert round(mp["semantic"]["p50_ms"]) == 1 and f"{rp['semantic']['p50_ms']:.1f} ms in Redis" in section
+    assert f"{mp['semantic-10k']['p50_ms']:.1f} ms\n  and {rp['semantic-10k']['p50_ms']:.1f} ms at 10,000" in section
+    assert f"{mp['miss']['p50_ms']:.1f} ms (memory) to {rp['miss']['p50_ms']:.1f} ms (Redis)" in section
