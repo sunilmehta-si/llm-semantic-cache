@@ -102,3 +102,28 @@ def test_bad_partition_settings(value, message):
     from semcache.config import Settings
     with pytest.raises(ValueError, match=message):
         Settings.from_env({"SEMCACHE_PARTITION": value})
+
+
+def test_a_rotated_key_file_takes_effect_without_a_restart(tmp_path):
+    from tests.conftest import Clock
+    path, clock, outcomes = keyfile(tmp_path), Clock(), []
+    k = ApiKeys(path, recheck=10, clock=clock, on_reload=outcomes.append)
+    (tmp_path / "keys").write_text("shop-a:sk-new\n")
+    assert k.caller("Bearer sk-aaa") == "shop-a"        # not looked at again within 10 s
+    clock.t += 10
+    assert k.caller("Bearer sk-aaa") is None
+    assert k.caller("Bearer sk-new") == "shop-a"
+    assert outcomes == ["ok"]
+
+
+def test_a_broken_key_file_keeps_the_keys_already_loaded(tmp_path):
+    from tests.conftest import Clock
+    path, clock, outcomes = keyfile(tmp_path), Clock(), []
+    k = ApiKeys(path, recheck=10, clock=clock, on_reload=outcomes.append)
+    (tmp_path / "keys").write_text("half-written")
+    clock.t += 10
+    assert k.caller("Bearer sk-aaa") == "shop-a"
+    (tmp_path / "keys").unlink()
+    clock.t += 10
+    assert k.caller("Bearer sk-bbb") == "shop-b"
+    assert outcomes == ["error", "error"]

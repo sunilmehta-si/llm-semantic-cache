@@ -33,4 +33,7 @@ class Metrics:
                                     ["op"], registry=r)
         self.rejected = Counter("semcache_rejected_total", "Requests refused before reaching the cache or the model",
                                 ["reason"], registry=r)
+        self.key_reloads = Counter("semcache_api_keys_reloads_total",
+                                   "Re-reads of SEMCACHE_API_KEYS_FILE after it changed, by outcome (ok, error)",
+                                   ["outcome"], registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

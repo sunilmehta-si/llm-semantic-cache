@@ -48,7 +48,9 @@ shop-b:sk-b-81d2...
 ```
 
 Then a chat request without `Authorization: Bearer` and one of those keys gets `401` (`invalid_api_key`) before
-the cache is looked at. Only SHA-256 digests of the keys are kept in memory. `/healthz`, `/readyz` and
+the cache is looked at. Only SHA-256 digests of the keys are kept in memory. The file is re-read when it
+changes (checked at most every 10 seconds), so a rotated Kubernetes Secret takes effect without a restart; a
+change that does not parse keeps the keys already loaded (`semcache_api_keys_reloads_total{outcome="error"}`). `/healthz`, `/readyz` and
 `/metrics` stay open for probes and scrapers. Without the file, anyone who can reach the proxy can use it.
 
 By default every caller shares one cache: right for one application in front of one model, wrong for tenants
@@ -121,6 +123,7 @@ see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the 
 | `semcache_breaker_open{upstream}` | 1 while a breaker is open |
 | `semcache_lookup_seconds` | embedding + search time per cacheable request |
 | `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them (`too-large`) |
+| `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |
 | `semcache_store_errors_total{op}` | store calls (get, search, put) that failed and were answered without the cache |
 
 ## Choosing the threshold

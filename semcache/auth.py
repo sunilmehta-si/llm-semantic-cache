@@ -10,7 +10,11 @@ The file has one key per line, as name:key. The name is what the proxy knows the
 logs); the key itself is kept only as a SHA-256 digest. Blank lines and lines starting with # are skipped.
 """
 import hashlib
+import logging
+import time
 from pathlib import Path
+
+log = logging.getLogger("semcache")
 
 
 class KeyFileError(ValueError):
@@ -41,12 +45,45 @@ def parse_keys(text: str, source: str = "keys file") -> dict[bytes, str]:
 
 
 class ApiKeys:
-    def __init__(self, path: str):
-        self.path = Path(path)
+    """The keys in a file, re-read when the file changes, so a rotated Kubernetes Secret takes effect without a
+    restart. The file is looked at no more than once every `recheck` seconds. A change that does not parse keeps the
+    keys already loaded (a half-written file must not lock everyone out) and is logged."""
+
+    def __init__(self, path: str, recheck: float = 10.0, clock=time.monotonic, on_reload=None):
+        self.path, self.recheck, self.clock, self.on_reload = Path(path), recheck, clock, on_reload
+        self.stamp = self._stamp()
         self.keys = parse_keys(self.path.read_text(), str(self.path))
+        self.checked = self.clock()
+
+    def _stamp(self):
+        st = self.path.stat()
+        return st.st_mtime_ns, st.st_size, st.st_ino
+
+    def _maybe_reload(self):
+        now = self.clock()
+        if now - self.checked < self.recheck:
+            return
+        self.checked = now
+        try:
+            stamp = self._stamp()
+            if stamp == self.stamp:
+                return
+            keys = parse_keys(self.path.read_text(), str(self.path))
+        except (OSError, KeyFileError) as e:
+            log.warning("keeping the %d keys already loaded: %s", len(self.keys), e)
+            self._report("error")
+            return
+        self.keys, self.stamp = keys, stamp
+        log.info("loaded %d keys from %s", len(keys), self.path)
+        self._report("ok")
+
+    def _report(self, outcome: str):
+        if self.on_reload is not None:
+            self.on_reload(outcome)
 
     def caller(self, authorization: str | None) -> str | None:
         """The name for the key in an Authorization header, or None when it is missing or not a known key."""
+        self._maybe_reload()
         if not authorization:
             return None
         scheme, _, token = authorization.partition(" ")
