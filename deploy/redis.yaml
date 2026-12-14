@@ -1,0 +1,51 @@
+# A single Redis 8 for trying semcache out: no persistence, no replica, no password. Answers are a cache, so a
+# restart costs hit rate, not data; for production use a managed or replicated Redis 8 (vector sets need 8.0+).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: semcache-redis
+  labels: {app.kubernetes.io/name: semcache-redis}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: semcache-redis}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: semcache-redis}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: redis:8.10.2@sha256:97ec88159e6d7cfb5ddef9015386087d58a912de80112f06ebdfa78fa5989901
+          args: [redis-server, --save, "", --appendonly, "no", --maxmemory, 768mb, --maxmemory-policy, volatile-ttl]
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            exec: {command: [redis-cli, ping]}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: semcache-redis
+  labels: {app.kubernetes.io/name: semcache-redis}
+spec:
+  selector: {app.kubernetes.io/name: semcache-redis}
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
