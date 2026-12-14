@@ -37,3 +37,28 @@ jobs:
       - name: End to end over HTTP, two replicas sharing Redis
         run: REDIS_URL=redis://localhost:6379/15 hack/e2e-local.sh
       - run: docker build -t llm-semantic-cache:ci .
+
+  kind:
+    # The shipped manifests on a real cluster: the image built here, Redis from deploy/redis.yaml, the stub model
+    # server as the hosts the ConfigMap names, and a key rotated in the Secret while the pods run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind
+        run: |
+          . hack/e2e-kind.env
+          curl -sSfL -o "$RUNNER_TEMP/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256_LINUX_AMD64}  $RUNNER_TEMP/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: hack/e2e-kind.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          k() { kubectl --context kind-semcache-e2e -n semcache-e2e "$@"; }
+          k get pods -o wide || true
+          k get events --sort-by=.lastTimestamp | tail -40 || true
+          for pod in $(k get pods -o name); do echo "=== $pod"; k logs "$pod" --tail=60 || true; done
