@@ -83,6 +83,14 @@ class MemoryStore:
     async def size(self) -> int:
         return len(self.entries)
 
+    async def delete(self, model: str | None = None, partition: str | None = None) -> int:
+        """Remove the answers for a model, a partition, both, or (neither given) every answer. Returns how many."""
+        doomed = [k for k, e in self.entries.items()
+                  if (model is None or e.model == model) and (partition is None or e.partition == partition)]
+        for k in doomed:
+            self._drop(k)
+        return len(doomed)
+
     async def ping(self):
         pass
 
@@ -147,6 +155,43 @@ class RedisStore:
             p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
             p.expire(vk, self.ttl)
             await p.execute()
+
+    async def delete(self, model: str | None = None, partition: str | None = None) -> int:
+        """Remove the answers for a model, a partition, both, or (neither given) every answer. Returns how many.
+
+        Every answer is read to check it, a batch of keys at a time, so this is an operator's tool, not something
+        to call per request. A removed answer's vector goes from its scope's set too."""
+        removed = 0
+        batch = []
+        async for k in self.r.scan_iter(match=f"{self.prefix}:e:*", count=500):
+            batch.append(k)
+            if len(batch) >= 500:
+                removed += await self._delete_batch(batch, model, partition)
+                batch = []
+        if batch:
+            removed += await self._delete_batch(batch, model, partition)
+        if model is None and partition is None:
+            async for k in self.r.scan_iter(match=f"{self.prefix}:v:*", count=500):
+                await self.r.unlink(k)
+        return removed
+
+    async def _delete_batch(self, keys, model, partition) -> int:
+        docs = await self.r.mget(keys)
+        n = 0
+        async with self.r.pipeline(transaction=False) as p:
+            for k, raw in zip(keys, docs, strict=True):
+                if raw is None:
+                    continue
+                e = self._entry(raw)
+                if (model is not None and e.model != model) or (partition is not None and e.partition != partition):
+                    continue
+                k = k.decode() if isinstance(k, bytes) else k
+                p.unlink(k)
+                p.execute_command("VREM", self._vk(e.scope), k[len(self.prefix) + 3:])
+                n += 1
+            if n:
+                await p.execute(raise_on_error=False)
+        return n
 
     async def size(self) -> int:
         n = 0
