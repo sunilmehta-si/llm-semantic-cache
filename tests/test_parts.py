@@ -314,3 +314,42 @@ async def test_the_redis_password_can_come_from_its_own_variable():
     assert "hunter2" not in repr(s)
     assert "password" not in build_store(Settings(store="redis")).r.connection_pool.connection_kwargs
 
+
+
+async def test_the_memory_store_finds_the_same_answers_as_brute_force_through_adds_and_removals():
+    """Random puts, overwrites and evictions in a few scopes; after each step the search must agree with a scan of
+    every live entry. Exercises the growing matrix, its dead rows and its compaction."""
+    from semcache.keys import CacheKey
+    from semcache.store import MemoryStore
+    rng = np.random.default_rng(7)
+    store = MemoryStore(ttl=10**9, max_entries=150, clock=Clock())
+    for _ in range(600):
+        scope = f"s{rng.integers(3)}"
+        q = f"q{rng.integers(250)}"
+        key = CacheKey(scope=scope, exact=f"{scope}/{q}", question=q)
+        await store.put(key, unit(rng.standard_normal(8)), {"q": q})
+        probe = unit(rng.standard_normal(8))
+        found = await store.search(scope, probe)
+        live = [(k, float(store.vectors[k] @ probe)) for k, e in store.entries.items() if e.scope == scope]
+        best = max(live, key=lambda kv: kv[1])
+        assert found[0].question == store.entries[best[0]].question and found[1] == pytest.approx(best[1], abs=1e-5)
+    for rows in store.scopes.values():
+        assert len(rows) == sum(1 for k in rows.keys if k is not None)
+        assert rows.dead * 2 <= len(rows.keys)
+
+
+def test_rows_grow_and_compact():
+    from semcache.store import _Rows
+    r = _Rows(2)
+    for i in range(40):
+        r.add(f"k{i}", np.array([1.0, float(i)], dtype=np.float32))
+    assert len(r.m) == 64 and len(r) == 40
+    for i in range(20):
+        r.remove(f"k{i}")
+    assert r.dead == 20 and len(r.keys) == 40          # half dead: not yet compacted
+    r.remove("k20")
+    assert r.dead == 0 and r.keys == [f"k{i}" for i in range(21, 40)]
+    m, keys = r.view()
+    assert m[0, 1] == 21.0 and keys[0] == "k21"
+    r.remove("missing")                                  # not there: nothing happens
+    assert len(r) == 19

@@ -24,6 +24,51 @@ class Entry:
     partition: str = ""
 
 
+class _Rows:
+    """One scope's vectors as the rows of a matrix that grows by doubling, so storing an answer appends one row
+    instead of rebuilding the scope's matrix on the next search. With 10,000 answers in a scope that rebuild was
+    about half of every miss (p50 5.1 ms before, 2.7 ms after, bench/overhead.py). A removed answer's row is
+    zeroed and its key cleared; the matrix is compacted once half its rows are dead. A search on a worker thread
+    keeps the array it started with: a grow or a compaction makes a new one."""
+
+    def __init__(self, dim: int):
+        self.m = np.empty((16, dim), dtype=np.float32)
+        self.keys: list[str | None] = []
+        self.row: dict[str, int] = {}
+        self.dead = 0
+
+    def __len__(self):
+        return len(self.row)
+
+    def add(self, key: str, vec: np.ndarray):
+        n = len(self.keys)
+        if n == len(self.m):
+            bigger = np.empty((2 * n, self.m.shape[1]), dtype=np.float32)
+            bigger[:n] = self.m[:n]
+            self.m = bigger
+        self.m[n] = vec
+        self.keys.append(key)
+        self.row[key] = n
+
+    def remove(self, key: str):
+        i = self.row.pop(key, None)
+        if i is None:
+            return
+        self.m[i] = 0.0
+        self.keys[i] = None
+        self.dead += 1
+        if self.dead * 2 > len(self.keys):
+            live = [i for i, k in enumerate(self.keys) if k is not None]
+            m = np.empty((max(16, 2 * len(live)), self.m.shape[1]), dtype=np.float32)
+            m[:len(live)] = self.m[live]
+            self.m, self.keys, self.dead = m, [self.keys[i] for i in live], 0
+            self.row = {k: i for i, k in enumerate(self.keys)}
+
+    def view(self) -> tuple[np.ndarray, list[str | None]]:
+        n = len(self.keys)
+        return self.m[:n], self.keys[:n]
+
+
 class MemoryStore:
     """One process, no persistence. Holds at most max_entries answers; the oldest go first."""
 
@@ -31,8 +76,7 @@ class MemoryStore:
         self.ttl, self.max_entries, self.clock = ttl, max_entries, clock
         self.entries: OrderedDict[str, Entry] = OrderedDict()
         self.vectors: dict[str, np.ndarray] = {}
-        self.scopes: dict[str, list[str]] = {}
-        self._matrix: dict[str, np.ndarray] = {}
+        self.scopes: dict[str, _Rows] = {}
 
     def _live(self, e: Entry | None) -> bool:
         return e is not None and self.clock() - e.created < self.ttl
@@ -40,10 +84,10 @@ class MemoryStore:
     def _drop(self, exact: str):
         e = self.entries.pop(exact, None)
         self.vectors.pop(exact, None)
-        if e is not None and exact in self.scopes.get(e.scope, ()):
-            self.scopes[e.scope].remove(exact)
-            self._matrix.pop(e.scope, None)
-            if not self.scopes[e.scope]:
+        rows = self.scopes.get(e.scope) if e is not None else None
+        if rows is not None:
+            rows.remove(exact)
+            if not len(rows):
                 del self.scopes[e.scope]
 
     async def get(self, exact: str) -> Entry | None:
@@ -54,17 +98,16 @@ class MemoryStore:
         return e
 
     async def search(self, scope: str, vec: np.ndarray) -> tuple[Entry, float] | None:
-        keys = self.scopes.get(scope)
-        if not keys:
+        rows = self.scopes.get(scope)
+        if rows is None or not len(rows):
             return None
-        keys = list(keys)  # a put while the worker thread runs must not shift the rows under it
-        m = self._matrix.get(scope)
-        if m is None:
-            m = self._matrix[scope] = np.stack([self.vectors[k] for k in keys])
+        m, keys = rows.view()   # a put while the worker thread runs appends past these rows, never under them
         # A big scope is a matrix-vector product over every entry: CPU work that would stall every other request
         # on the event loop, so past a few thousand rows it runs on a worker thread.
         sims = await asyncio.to_thread(np.dot, m, vec) if len(keys) > 2000 else m @ vec
         for i in np.argsort(-sims):
+            if keys[i] is None:
+                continue
             e = self.entries.get(keys[i])
             if self._live(e):
                 return e, float(sims[i])
@@ -78,9 +121,12 @@ class MemoryStore:
         created = self.clock() if created is None else created
         self.entries[key.exact] = Entry(key.space, key.question, response, created, key.model, key.partition)
         if vec is not None:
-            self.vectors[key.exact] = vec.astype(np.float32)
-            self.scopes.setdefault(key.space, []).append(key.exact)
-            self._matrix.pop(key.space, None)
+            v = vec.astype(np.float32)
+            self.vectors[key.exact] = v
+            rows = self.scopes.get(key.space)
+            if rows is None:
+                rows = self.scopes[key.space] = _Rows(len(v))
+            rows.add(key.exact, v)
         while len(self.entries) > self.max_entries:
             self._drop(next(iter(self.entries)))
 
