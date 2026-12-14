@@ -311,7 +311,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             m.shared.inc()
         return answer(reply, "miss", {"x-semcache-shared": "1"} if shared else None)
 
-    admin.install(app, s, store, upstream, flight, embedder, guards)
+    admin.install(app, s, store, upstream, flight, embedder, guards, keys)
 
     @app.get("/healthz")
     async def healthz():

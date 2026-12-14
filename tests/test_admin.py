@@ -28,6 +28,7 @@ async def test_stats(store_kind):
     st = (await h.http.get("/admin/stats", headers=ADMIN)).json()
     assert st["store"] == store_kind and st["entries"] == 1 and st["in_flight"] == 0
     assert st["breakers"] == {"primary": "closed"}
+    assert st["api_keys"] is None and st["embed_cache"] == {"entries": 1, "size": 10_000}
     assert st["settings"]["threshold"] == 0.95 and st["settings"]["guard"] == "numbers"
     assert "admin-secret" not in str(st)
 
@@ -185,3 +186,10 @@ async def test_import_keeps_each_answers_age(store_kind):
     else:
         h.clock.t += 601
         assert await h.store.get("a" * 64) is None
+
+
+async def test_stats_count_the_client_keys_in_force(tmp_path):
+    keys = tmp_path / "keys"
+    keys.write_text("a:sk-1\nb:sk-2\nc:sk-3\n")
+    h = Harness(admin_token="admin-secret", api_keys_file=str(keys))
+    assert (await h.http.get("/admin/stats", headers=ADMIN)).json()["api_keys"] == 3

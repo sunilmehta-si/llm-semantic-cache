@@ -259,7 +259,7 @@ API key is never accepted), and without it every `/admin` path is a 404.
 
 | Call | What it does |
 |---|---|
-| `GET /admin/stats` | store, entries, generations in flight, each breaker's state, the settings that decide hits |
+| `GET /admin/stats` | store, entries, generations in flight, each breaker's state, client keys in force, the embedding cache's fill, the settings that decide hits |
 | `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
 | `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |

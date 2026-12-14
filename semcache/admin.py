@@ -18,7 +18,7 @@ from .lookup import NoMetrics, decide
 from .store import MemoryStore
 
 
-def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=()):
+def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), keys=None):
     token = s.admin_token.encode()
 
     def allowed(request: Request) -> JSONResponse | None:
@@ -39,6 +39,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=()):
             "entries": await store.size(),
             "in_flight": flight.in_flight(),
             "breakers": {t.name: t.breaker.state for t in upstream.targets},
+            # how many client keys are in force: after a rotation, whether the new file was taken
+            "api_keys": len(keys.keys) if keys is not None else None,
+            "embed_cache": ({"entries": len(embedder.vectors), "size": embedder.size}
+                            if hasattr(embedder, "vectors") else None),
             "settings": {"threshold": s.threshold, "guard": s.guard, "partition": s.partition,
                          "ttl_seconds": s.ttl_seconds, "embed_model": s.embed_model,
                          "max_temperature": s.max_temperature},
