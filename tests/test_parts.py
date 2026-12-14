@@ -178,3 +178,11 @@ def test_readme_lists_the_fields_left_out_of_the_scope():
     assert "`n: 1`" in section and "`seed` when\n`temperature` is 0" in section
     for f in ("top_k", "chat_template_kwargs", "reasoning_effort"):
         assert f not in IGNORED_FIELDS and f"`{f}`" in section
+
+
+def test_text_of_content():
+    from semcache.keys import text_of
+    assert text_of("hi") == "hi"
+    assert text_of([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "a\nb"
+    assert text_of([{"type": "text", "text": "a"}, {"type": "input_audio", "input_audio": {}}]) is None
+    assert text_of([]) is None and text_of(None) is None and text_of([{"type": "text"}]) is None

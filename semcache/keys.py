@@ -55,9 +55,24 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
     msgs = body.get("messages")
     if not isinstance(msgs, list) or not msgs or not isinstance(msgs[-1], dict) or msgs[-1].get("role") != "user":
         return "no-user-message"
-    if not isinstance(msgs[-1].get("content"), str):
+    if text_of(msgs[-1].get("content")) is None:
         return "non-text-content"
     return None
+
+
+def text_of(content) -> str | None:
+    """The text of a message's content: a string, or a list of parts that are all text (how the OpenAI SDKs and
+    LangChain send it), joined by newlines. None when a part is an image, audio or file: those are not compared."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list) or not content:
+        return None
+    texts = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "text" or not isinstance(part.get("text"), str):
+            return None
+        texts.append(part["text"])
+    return "\n".join(texts)
 
 
 def normalise(text: str) -> str:
@@ -74,7 +89,7 @@ def cache_key(body: dict, embed_model: str = "") -> CacheKey:
     by the scope and the embedding model: switching SEMCACHE_EMBED_MODEL starts semantic matching afresh while exact
     hits, which need no vector, carry on."""
     msgs = body["messages"]
-    question = msgs[-1]["content"]
+    question = text_of(msgs[-1]["content"])
     fields = {k: v for k, v in body.items() if k not in IGNORED_FIELDS}
     if fields.get("temperature") == 0:
         fields.pop("seed", None)   # greedy decoding does not sample, so the seed cannot change the answer

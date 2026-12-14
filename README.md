@@ -16,6 +16,8 @@ client ──> semcache ──exact or close-enough match──> stored answer  
    a request without `temperature` counts as OpenAI's default of 1), and `Cache-Control: no-cache` go straight to
    the model. These answers are not repeatable, so serving a stored one would be wrong.
 2. **Exact match.** Same scope, same question after lower-casing and collapsing whitespace. No embedding call.
+   A question sent as a list of text parts is the same question as the string; one with an image, audio or a
+   file in it is not cached (`x-semcache-bypass: non-text-content`).
 3. **Semantic match.** The question is embedded (any `POST /v1/embeddings` server) and compared, by cosine
    similarity, with the questions stored **in the same scope**. At or above `SEMCACHE_THRESHOLD` the stored answer
    is returned with `x-semcache: semantic` and `x-semcache-similarity`, unless the guard (`SEMCACHE_GUARD`, off by

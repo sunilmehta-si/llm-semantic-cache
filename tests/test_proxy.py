@@ -354,3 +354,24 @@ async def test_a_redis_that_cannot_be_reached_is_a_bypass_not_a_500():
     h = with_store(dead)
     r = await h.ask(Q)
     assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "store-error"
+
+
+async def test_a_question_sent_as_text_parts_is_the_same_question_as_a_string():
+    h = Harness()
+    await h.ask(Q)
+    msgs = [{"role": "system", "content": "You are a support bot."},
+            {"role": "user", "content": [{"type": "text", "text": Q}]}]
+    r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": 0, "messages": msgs})
+    assert r.headers["x-semcache"] == "exact"
+    assert h.primary.calls == 1
+
+
+async def test_a_question_with_an_image_is_not_cached():
+    h = Harness()
+    parts = [{"type": "text", "text": "What is in this picture?"},
+             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    msgs = [{"role": "user", "content": parts}]
+    for _ in range(2):
+        r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": 0, "messages": msgs})
+        assert r.headers["x-semcache-bypass"] == "non-text-content"
+    assert h.primary.calls == 2
