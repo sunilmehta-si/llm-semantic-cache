@@ -2,7 +2,7 @@
 the plain python image with nothing installed.
 
   POST /v1/chat/completions   answers "Answer to: <question>", plain or streamed (OpenAI chunk events)
-  POST /v1/embeddings         a bag of words: each word (lower-case, punctuation dropped) hashed into one of 64
+  POST /v1/embeddings         a bag of words: each word (lower-case, punctuation dropped) hashed into one of 256
                               dimensions, so two questions with the same words have cosine 1 and the vector does
                               not depend on case, punctuation or word order
   GET  /calls                 how many chat and embedding calls it has answered
@@ -18,9 +18,9 @@ CALLS = {"chat": 0, "embed": 0}
 
 
 def embedding(text: str) -> list[float]:
-    v = [0.0] * 64
+    v = [0.0] * 256
     for w in re.findall(r"[a-z0-9]+", text.lower()):
-        v[zlib.crc32(w.encode()) % 64] += 1.0
+        v[zlib.crc32(w.encode()) % 256] += 1.0
     n = math.sqrt(sum(x * x for x in v)) or 1.0
     return [x / n for x in v]
 
