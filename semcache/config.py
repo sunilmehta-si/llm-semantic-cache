@@ -22,6 +22,7 @@ class Settings:
     max_temperature: float = 0.0                   # requests sampled hotter than this are not cached
     breaker_failures: int = 5
     breaker_reset_seconds: float = 30.0
+    max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0
 
@@ -49,8 +50,8 @@ class Settings:
         parse_guard(self.guard)
         if self.store not in ("memory", "redis"):
             raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {self.store!r}")
-        for name in ("ttl_seconds", "max_entries", "breaker_failures", "breaker_reset_seconds", "upstream_timeout",
-                     "embed_timeout"):
+        for name in ("ttl_seconds", "max_entries", "max_body_bytes", "breaker_failures", "breaker_reset_seconds",
+                     "upstream_timeout", "embed_timeout"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
         if self.max_temperature < 0:

@@ -375,3 +375,23 @@ async def test_a_question_with_an_image_is_not_cached():
         r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": 0, "messages": msgs})
         assert r.headers["x-semcache-bypass"] == "non-text-content"
     assert h.primary.calls == 2
+
+
+async def test_a_body_over_the_limit_is_refused_before_it_is_read():
+    h = Harness(max_body_bytes=1000)
+    r = await h.ask("x" * 2000)
+    assert r.status_code == 413
+    assert h.primary.calls == 0 and h.embedder.calls == 0
+    assert h.metric("semcache_rejected_total", reason="too-large") == 1
+    assert (await h.ask("short")).status_code == 200
+
+
+async def test_a_chunked_body_over_the_limit_is_refused_too():
+    h = Harness(max_body_bytes=1000)
+
+    async def chunks():
+        for _ in range(20):
+            yield b"x" * 100
+
+    r = await h.http.post("/v1/chat/completions", content=chunks(), headers={"content-type": "application/json"})
+    assert r.status_code == 413

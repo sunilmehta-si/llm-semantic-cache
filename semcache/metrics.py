@@ -31,4 +31,6 @@ class Metrics:
         self.store_errors = Counter("semcache_store_errors_total",
                                     "Store calls that failed; the request was answered without the cache",
                                     ["op"], registry=r)
+        self.rejected = Counter("semcache_rejected_total", "Requests refused before reaching the cache or the model",
+                                ["reason"], registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

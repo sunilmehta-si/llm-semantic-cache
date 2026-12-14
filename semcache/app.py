@@ -114,11 +114,32 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
                             headers={"retry-after": str(int(s.breaker_reset_seconds))})
 
+    def too_large() -> Response:
+        return JSONResponse({"error": {"message": f"request body is over {s.max_body_bytes} bytes",
+                                       "type": "invalid_request"}}, status_code=413)
+
+    async def read_body(request: Request) -> bytes | None:
+        """The body, or None when it is over the limit. A declared length is checked before reading a byte; a
+        chunked body is read only up to the limit."""
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > s.max_body_bytes:
+            return None
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > s.max_body_bytes:
+                return None
+        return bytes(raw)
+
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
+        raw = await read_body(request)
+        if raw is None:
+            m.rejected.labels("too-large").inc()
+            return too_large()
         try:
-            body = await request.json()
-        except json.JSONDecodeError:
+            body = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request"}}, 400)
         if not isinstance(body, dict):
             return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
