@@ -142,3 +142,39 @@ async def test_switching_embedding_model_does_not_mix_vector_lengths(store_kind)
     entry, score = await store.search(big.space, unit(np.ones(768)))
     assert entry.question == "Q2" and score == pytest.approx(1.0, abs=1e-4)
     assert await store.get(small.exact) is not None     # exact answers survive the switch
+
+
+@pytest.mark.parametrize("field,value", [
+    ("chat_template_kwargs", {"enable_thinking": False}),   # vLLM: Qwen3 answers without its reasoning
+    ("top_k", 1), ("min_p", 0.1), ("repetition_penalty", 1.2), ("structured_outputs", {"choice": ["yes", "no"]}),
+    ("reasoning_effort", "low"), ("logprobs", True), ("seed", 7),
+])
+def test_any_field_not_known_to_be_harmless_is_part_of_the_scope(field, value):
+    base = body("Q", temperature=0.5)
+    assert cache_key(base).scope != cache_key({**base, field: value}).scope
+
+
+@pytest.mark.parametrize("field,value", [
+    ("user", "alice"), ("metadata", {"trace": "1"}), ("stream_options", {"include_usage": True}), ("n", 1),
+    ("service_tier", "auto"), ("prompt_cache_key", "k"), ("store", False),
+])
+def test_fields_that_do_not_change_the_answer_stay_out_of_the_scope(field, value):
+    assert cache_key(body("Q")).scope == cache_key(body("Q", **{field: value})).scope
+
+
+def test_the_seed_does_not_matter_when_decoding_is_greedy():
+    assert cache_key(body("Q", seed=1)).scope == cache_key(body("Q", seed=2)).scope
+    assert cache_key(body("Q", temperature=0.5, seed=1)).scope != cache_key(body("Q", temperature=0.5, seed=2)).scope
+
+
+def test_readme_lists_the_fields_left_out_of_the_scope():
+    from pathlib import Path
+
+    from semcache.keys import IGNORED_FIELDS
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("**Scope** is", 1)[1].split("\n\n", 1)[0]
+    for f in ("user", "metadata", "stream_options", "service_tier", "store", "prompt_cache_key"):
+        assert f in IGNORED_FIELDS and f"`{f}`" in section
+    assert "`n: 1`" in section and "`seed` when\n`temperature` is 0" in section
+    for f in ("top_k", "chat_template_kwargs", "reasoning_effort"):
+        assert f not in IGNORED_FIELDS and f"`{f}`" in section

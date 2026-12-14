@@ -3,7 +3,8 @@
 A chat request is split in two:
 
 - the scope: everything except the last user message. Model, system prompt, earlier turns, sampling settings,
-  max_tokens, response_format, stop. Two requests can share an answer only if their scopes are identical.
+  max_tokens, response_format, stop, and any server-specific field. Only fields known not to change the answer
+  (IGNORED_FIELDS) are left out. Two requests can share an answer only if their scopes are identical.
 - the question: the text of the last user message. Only this is compared by meaning.
 
 So "What is the refund window?" asked under a support bot's system prompt never matches the same words asked
@@ -14,10 +15,16 @@ import json
 import re
 from dataclasses import dataclass
 
-# Request fields that change the answer and so belong to the scope. Anything else (user, metadata, seed when
-# temperature is 0) does not change a deterministic answer.
-SCOPE_FIELDS = ("model", "temperature", "top_p", "max_tokens", "max_completion_tokens", "response_format",
-                "stop", "presence_penalty", "frequency_penalty", "logit_bias")
+# Request fields that do not change the answer, so two requests differing only in them may share one. Every other
+# field is part of the scope: a list of the fields that matter would miss the ones servers add (vLLM's top_k,
+# min_p, repetition_penalty, chat_template_kwargs that turn thinking on, structured_outputs; OpenAI's
+# reasoning_effort, logprobs), and two requests that differ in one of those would be served the same answer.
+IGNORED_FIELDS = frozenset({
+    "messages",            # split into history (scope) and question
+    "stream", "stream_options",
+    "user", "metadata", "store", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention",
+    "n",                   # anything but 1 is a bypass, so what is left means one answer
+})
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,9 @@ def cache_key(body: dict, embed_model: str = "") -> CacheKey:
     hits, which need no vector, carry on."""
     msgs = body["messages"]
     question = msgs[-1]["content"]
-    scope = _digest({"fields": {k: body[k] for k in SCOPE_FIELDS if k in body}, "history": msgs[:-1]})
+    fields = {k: v for k, v in body.items() if k not in IGNORED_FIELDS}
+    if fields.get("temperature") == 0:
+        fields.pop("seed", None)   # greedy decoding does not sample, so the seed cannot change the answer
+    scope = _digest({"fields": fields, "history": msgs[:-1]})
     space = _digest([scope, embed_model]) if embed_model else scope
     return CacheKey(scope=scope, exact=_digest([scope, normalise(question)]), question=question, space=space)
