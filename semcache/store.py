@@ -70,11 +70,13 @@ class MemoryStore:
                 return e, float(sims[i])
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict):
-        """Store an answer. Without a vector (a question too long to embed safely) it can only be an exact hit."""
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):
+        """Store an answer. Without a vector (a question too long to embed safely) it can only be an exact hit.
+        created, for an imported answer, keeps its age, so it expires when it would have."""
         if key.exact in self.entries:
             self._drop(key.exact)
-        self.entries[key.exact] = Entry(key.space, key.question, response, self.clock(), key.model, key.partition)
+        created = self.clock() if created is None else created
+        self.entries[key.exact] = Entry(key.space, key.question, response, created, key.model, key.partition)
         if vec is not None:
             self.vectors[key.exact] = vec.astype(np.float32)
             self.scopes.setdefault(key.space, []).append(key.exact)
@@ -154,12 +156,15 @@ class RedisStore:
             return e, 2.0 * float(score) - 1.0  # VSIM scores are (1 + cosine) / 2
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict):
-        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": self.clock(),
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):
+        now = self.clock()
+        created = now if created is None else created
+        ttl = max(1, int(self.ttl - (now - created)))   # an imported answer keeps the time it had left
+        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": created,
                           "model": key.model, "partition": key.partition})
         vk = self._vk(key.space)
         async with self.r.pipeline(transaction=True) as p:
-            p.set(self._ek(key.exact), doc, ex=self.ttl)
+            p.set(self._ek(key.exact), doc, ex=ttl)
             if vec is not None:
                 p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
                 p.expire(vk, self.ttl)

@@ -185,6 +185,14 @@ API key is never accepted), and without it every `/admin` path is a 404.
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
 | `DELETE /admin/cache?all=true` | remove every answer (without a parameter the call is refused) |
 | `GET /admin/export` | every live answer with its vector, as JSON lines: every tenant's questions and answers, so keep the file as safe as the cache |
+| `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines are counted and skipped |
+
+To keep a memory store's answers across a rollout, or move them into Redis:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" old:8080/admin/export > answers.jsonl
+curl -s -H "Authorization: Bearer $TOKEN" --data-binary @answers.jsonl new:8080/admin/import
+```
 
 ```bash
 curl -s -H "Authorization: Bearer $SEMCACHE_ADMIN_TOKEN" localhost:8080/admin/lookup \

@@ -150,3 +150,38 @@ async def test_export_writes_every_answer_with_its_vector(store_kind):
     assert vec.shape == (64,) and abs(vec[0] - 1.0) < 1e-6
     assert rows[0]["response"]["choices"][0]["message"]["content"] == "It is 30 days."
     assert (await h.http.get("/admin/export")).status_code == 401
+
+
+async def test_export_then_import_carries_answers_to_another_store(store_kind):
+    src = Harness("memory", admin_token="admin-secret")
+    src.embedder.set(Q, 0.0)
+    src.embedder.set("What's the return window?", 10.0)
+    await src.ask(Q)
+    await src.ask("Tell me about returns. " * 200)                  # long: stored without a vector
+    dump = (await src.http.get("/admin/export", headers=ADMIN)).content
+    dst = Harness(store_kind, admin_token="admin-secret")
+    dst.store.clock = src.store.clock                                # the same wall clock, as in production
+    dst.embedder.set("What's the return window?", 10.0)
+    r = await dst.http.post("/admin/import", content=dump + b"\nnot json\n", headers=ADMIN)
+    assert r.json() == {"imported": 2, "expired": 0, "bad": 1}
+    assert (await dst.ask(Q)).headers["x-semcache"] == "exact"
+    assert (await dst.ask("What's the return window?")).headers["x-semcache"] == "semantic"
+    assert (await dst.ask("Tell me about returns. " * 200)).headers["x-semcache"] == "exact"
+    assert dst.primary.calls == 0
+
+
+async def test_import_keeps_each_answers_age(store_kind):
+    import json
+    h = Harness(store_kind, admin_token="admin-secret", ttl_seconds=3600)
+    h.store.clock = h.clock
+    row = {"exact": "x" * 64, "space": "s", "question": "q", "response": {"choices": []}, "model": "m",
+           "partition": "", "vector": None}
+    lines = [json.dumps({**row, "exact": "a" * 64, "created": h.clock.t - 3000}),
+             json.dumps({**row, "exact": "b" * 64, "created": h.clock.t - 4000})]
+    r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
+    assert r.json() == {"imported": 1, "expired": 1, "bad": 0}
+    if store_kind == "redis":
+        assert 590 <= await h.store.r.ttl(h.store._ek("a" * 64)) <= 600
+    else:
+        h.clock.t += 601
+        assert await h.store.get("a" * 64) is None

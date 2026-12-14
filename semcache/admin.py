@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .keys import CacheKey
 from .lookup import NoMetrics, decide
 from .store import MemoryStore
 
@@ -101,3 +102,42 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=()):
                 yield json.dumps(row, separators=(",", ":")) + "\n"
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+    @app.post("/admin/import")
+    async def import_(request: Request):
+        """Load answers written by /admin/export. An answer past the TTL is skipped; the others keep their age, so
+        they expire when they would have. A line that does not parse is counted and skipped, not fatal."""
+        if (refused := allowed(request)) is not None:
+            return refused
+        now = getattr(store, "clock", time.time)()
+        counts = {"imported": 0, "expired": 0, "bad": 0}
+        buf = b""
+
+        async def load(line: bytes):
+            if not line.strip():
+                return
+            try:
+                row = json.loads(line)
+                key = CacheKey(scope=row["space"], exact=row["exact"], question=row["question"], space=row["space"],
+                               model=row.get("model", ""), partition=row.get("partition", ""))
+                vec = (np.frombuffer(base64.b64decode(row["vector"]), dtype=np.float32).copy()
+                       if row.get("vector") else None)
+                created, response = float(row["created"]), row["response"]
+                if not isinstance(response, dict):
+                    raise ValueError("response is not an object")
+            except (ValueError, KeyError, TypeError):
+                counts["bad"] += 1
+                return
+            if now - created >= s.ttl_seconds:
+                counts["expired"] += 1
+                return
+            await store.put(key, vec, response, created=created)
+            counts["imported"] += 1
+
+        async for chunk in request.stream():
+            buf += chunk
+            *done, buf = buf.split(b"\n")
+            for line in done:
+                await load(line)
+        await load(buf)
+        return counts
