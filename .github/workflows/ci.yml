@@ -34,4 +34,6 @@ jobs:
         run: |
           pytest -q -rs 2>&1 | tee "$RUNNER_TEMP/pytest.txt"
           ! grep -q skipped "$RUNNER_TEMP/pytest.txt"
+      - name: End to end over HTTP, two replicas sharing Redis
+        run: REDIS_URL=redis://localhost:6379/15 hack/e2e-local.sh
       - run: docker build -t llm-semantic-cache:ci .
