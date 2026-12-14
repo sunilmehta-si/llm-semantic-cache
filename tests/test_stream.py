@@ -90,3 +90,46 @@ async def test_a_stored_answer_is_served_to_a_streaming_request(store_kind):
     assert a.complete()["usage"]["completion_tokens"] == 7
     assert h.primary.calls == 1
     assert h.metric("semcache_tokens_saved_total") == 14
+
+
+async def test_a_streamed_miss_is_stored_once_it_ends(store_kind):
+    h = Harness(store_kind)
+    r = await h.ask(Q, stream=True)
+    assert r.headers["x-semcache"] == "miss" and content(r) == "It is 30 days."
+    assert h.metric("semcache_stored_total") == 1
+    r = await h.ask(Q)                                 # a plain request gets the streamed answer
+    assert r.headers["x-semcache"] == "exact"
+    assert r.json()["choices"][0]["message"]["content"] == "It is 30 days."
+    assert r.json()["choices"][0]["finish_reason"] == "stop"
+    assert h.primary.calls == 1
+
+
+async def test_a_stream_that_breaks_is_not_stored():
+    h = Harness()
+    h.primary.break_after = 2
+    r = None
+    try:
+        r = await h.ask(Q, stream=True)
+    except Exception:
+        pass                                           # the client sees the stream cut off
+    assert r is None or "[DONE]" not in r.text
+    assert h.metric("semcache_not_stored_total", reason="stream-broken") == 1
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="stream-broken") == 1
+    assert await h.store.size() == 0
+
+
+async def test_a_streamed_answer_cut_off_by_max_tokens_is_not_stored():
+    from tests.conftest import completion
+    h = Harness()
+    h.primary.doc = completion("It is 3", finish="length")
+    await h.ask(Q, stream=True)
+    assert h.metric("semcache_not_stored_total", reason="finish-reason") == 1
+    assert await h.store.size() == 0
+
+
+async def test_a_streamed_miss_that_fails_is_returned_as_the_error():
+    h = Harness()
+    h.primary.status = 400
+    r = await h.ask(Q, stream=True)
+    assert r.status_code == 400 and r.headers["x-semcache"] == "miss"
+    assert h.metric("semcache_not_stored_total", reason="status") == 1

@@ -28,7 +28,7 @@ from .guard import parse as parse_guard
 from .keys import bypass_reason, cache_key
 from .metrics import Metrics
 from .singleflight import SingleFlight
-from .sse import replay
+from .sse import Assembler, replay
 from .store import MemoryStore, RedisStore
 from .upstream import NoUpstream, Reply, Stream, Target, Upstream
 
@@ -39,8 +39,15 @@ def storable(reply: Reply) -> str | None:
         return "status"
     try:
         doc = reply.json()
+    except ValueError:
+        return "bad-json"
+    return storable_doc(doc)
+
+
+def storable_doc(doc) -> str | None:
+    try:
         choices = doc["choices"]
-    except (ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return "bad-json"
     if not choices:
         return "bad-json"
@@ -187,6 +194,44 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                                        "code": "invalid_api_key"}}, status_code=401,
                             headers={"www-authenticate": "Bearer"})
 
+    class StoreWhenComplete:
+        """Watches a streamed miss go by and stores the answer if the stream finished and the answer may be kept."""
+
+        def __init__(self, key, vec):
+            self.key, self.vec, self.a = key, vec, Assembler()
+
+        def feed(self, data: bytes):
+            self.a.feed(data)
+
+        async def close(self, error):
+            if error is not None:
+                m.not_stored.labels("stream-broken").inc()
+                return
+            doc = self.a.complete()
+            why = "incomplete-stream" if doc is None else storable_doc(doc)
+            if why is not None:
+                m.not_stored.labels(why).inc()
+                return
+            try:
+                await store.put(self.key, self.vec, doc)
+                m.stored.inc()
+            except Exception:
+                m.store_errors.labels("put").inc()
+                m.not_stored.labels("store-error").inc()
+
+    async def stream_miss(body: dict, key, vec, headers: dict) -> Response:
+        """A streaming miss is passed on as the model writes it and stored once it has ended. It is not shared with
+        identical requests in flight (single-flight would hold the others' first token until this one finished)."""
+        m.requests.labels("miss").inc()
+        try:
+            reply = await upstream.stream(body, headers)
+        except NoUpstream as e:
+            return unavailable(e)
+        if isinstance(reply, Reply):
+            m.not_stored.labels("status").inc()
+            return answer(reply, "miss")
+        return streamed(reply, "miss", tee=StoreWhenComplete(key, vec))
+
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
         caller = keys.caller(request.headers.get("authorization")) if keys is not None else None
@@ -240,7 +285,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                 m.guarded.labels(why).inc()
 
         if body.get("stream"):
-            return await forward(body, "stream", pass_on(request))
+            return await stream_miss(body, key, vec, pass_on(request))
 
         async def generate() -> Reply:
             reply = await upstream.chat(body, pass_on(request))   # a shared call carries the first caller's ids
