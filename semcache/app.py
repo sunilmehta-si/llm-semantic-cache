@@ -7,7 +7,8 @@ Order of checks for one request:
      with cosine similarity >= threshold                                  -> stored answer
   4. miss: one call to the model per identical in-flight request (single-flight), through the circuit breakers
      and the fallback; a complete answer (finish_reason "stop") is stored
-If the embedding server fails, the request is answered by the model as if the cache were not there (fail open).
+If the embedding server or the store fails, the request is answered by the model as if the cache were not there
+(fail open): a cache outage costs hit rate, never availability.
 """
 import json
 import time
@@ -127,14 +128,22 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
         key = cache_key(body)
         start = time.perf_counter()
-        entry = await store.get(key.exact)
+        try:
+            entry = await store.get(key.exact)
+        except Exception:  # Redis down, timed out, or a corrupt entry: answer without the cache
+            m.store_errors.labels("get").inc()
+            return await forward(body, "store-error")
         if entry is not None:
             return cached(entry, "exact", 1.0)
         try:
             vec = await embedder.embed(key.question)
         except EmbedError:
             return await forward(body, "embed-error")
-        found = await store.search(key.scope, vec)
+        try:
+            found = await store.search(key.scope, vec)
+        except Exception:
+            m.store_errors.labels("search").inc()
+            return await forward(body, "store-error")
         m.lookup.observe(time.perf_counter() - start)
         if found is not None:
             m.similarity.observe(found[1])
@@ -148,8 +157,12 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             reply = await upstream.chat(body)
             why = storable(reply)
             if why is None:
-                await store.put(key, vec, reply.json())
-                m.stored.inc()
+                try:
+                    await store.put(key, vec, reply.json())
+                    m.stored.inc()
+                except Exception:  # the answer is still good; it just is not remembered
+                    m.store_errors.labels("put").inc()
+                    m.not_stored.labels("store-error").inc()
             else:
                 m.not_stored.labels(why).inc()
             return reply

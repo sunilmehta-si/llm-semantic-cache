@@ -277,3 +277,76 @@ async def test_a_big_scope_is_searched_on_a_worker_thread(monkeypatch):
     await h.store.put(cache_key(body("q2000", system="You are a support bot.")), vec, completion())
     await h.ask("second search: 2,002 entries, on a thread")
     assert len(calls) == 1
+
+
+class BrokenStore:
+    """A store whose backend is down: every call raises, as redis-py does when the server is gone."""
+
+    def __init__(self, fail=("get", "search", "put")):
+        self.fail = set(fail)
+        self.puts = 0
+
+    async def get(self, exact):
+        if "get" in self.fail:
+            raise ConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+
+    async def search(self, scope, vec):
+        if "search" in self.fail:
+            raise TimeoutError("Timeout reading from redis:6379")
+
+    async def put(self, key, vec, response):
+        self.puts += 1
+        if "put" in self.fail:
+            raise ConnectionError("Connection reset by peer")
+
+    async def size(self):
+        return 0
+
+    async def ping(self):
+        raise ConnectionError("Connection refused")
+
+    async def aclose(self):
+        pass
+
+
+def with_store(store, **overrides) -> Harness:
+    h = Harness(**overrides)
+    from semcache.app import create_app
+    from semcache.breaker import CircuitBreaker
+    from semcache.upstream import Target, Upstream
+    targets = [Target("primary", h.primary.client(), CircuitBreaker(3, 30.0, h.clock))]
+    h.store = store
+    h.app = create_app(h.settings, embedder=h.embedder, store=store, upstream=Upstream(targets), metrics=h.metrics)
+    import httpx
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url="http://semcache")
+    return h
+
+
+@pytest.mark.parametrize("op", ["get", "search"])
+async def test_when_the_store_is_down_requests_still_reach_the_model(op):
+    h = with_store(BrokenStore(fail=(op,)))
+    r = await h.ask(Q)
+    assert r.status_code == 200
+    assert r.headers["x-semcache"] == "bypass" and r.headers["x-semcache-bypass"] == "store-error"
+    assert h.primary.calls == 1
+    assert h.metric("semcache_store_errors_total", op=op) == 1
+    assert (await h.http.get("/readyz")).status_code == 503
+
+
+async def test_an_answer_the_store_cannot_write_is_still_returned():
+    h = with_store(BrokenStore(fail=("put",)))
+    r = await h.ask(Q)
+    assert r.status_code == 200 and r.headers["x-semcache"] == "miss"
+    assert r.json()["choices"][0]["message"]["content"] == "It is 30 days."
+    assert h.metric("semcache_not_stored_total", reason="store-error") == 1
+    assert h.metric("semcache_store_errors_total", op="put") == 1
+
+
+async def test_a_redis_that_cannot_be_reached_is_a_bypass_not_a_500():
+    import redis.asyncio as aioredis
+
+    from semcache.store import RedisStore
+    dead = RedisStore(aioredis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2), 60)
+    h = with_store(dead)
+    r = await h.ask(Q)
+    assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "store-error"

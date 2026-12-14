@@ -28,4 +28,7 @@ class Metrics:
                                 registry=r)
         self.breaker = Gauge("semcache_breaker_open", "1 while an upstream's circuit breaker is open", ["upstream"],
                              registry=r)
+        self.store_errors = Counter("semcache_store_errors_total",
+                                    "Store calls that failed; the request was answered without the cache",
+                                    ["op"], registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)
