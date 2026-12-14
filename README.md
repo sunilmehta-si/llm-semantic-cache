@@ -44,30 +44,6 @@ same question after a different conversation is a different question.
 Every response says what happened: `x-semcache: exact | semantic | miss | bypass`, plus `x-semcache-bypass`
 (the reason), `x-semcache-upstream` (`primary` or `fallback`) and `x-semcache-shared` (see below).
 
-## Run it on Kubernetes
-
-Each tagged release pushes a linux/amd64 and linux/arm64 image to `ghcr.io/sunilmehta-si/llm-semantic-cache`,
-with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-si/llm-semantic-cache:<tag>
---repo sunilmehta-si/llm-semantic-cache`). [deploy/](deploy/) holds:
-
-- `semcache.yaml`: two replicas sharing Redis, settings in a ConfigMap, the admin token and API keys from a
-  Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
-  minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
-  streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
-- `redis.yaml`: a single Redis 8 without persistence, for trying it out.
-- `alerts.yaml`: Prometheus alerts (every upstream down, a breaker open, embedding or Redis failures, an
-  unreadable keys file, breaking streams), unit-tested with `promtool` in `alerts.test.yaml`.
-
-```bash
-kubectl create secret generic semcache --from-literal=admin-token="$(openssl rand -hex 32)" \
-  --from-file=api-keys=./api-keys
-kubectl apply -f deploy/redis.yaml -f deploy/semcache.yaml
-```
-
-CI applies these files unchanged (but for the image, built from the commit) to a kind cluster with a stub
-model server, runs the end-to-end checks against both pods, and rotates a key while they run
-([hack/e2e-kind.sh](hack/e2e-kind.sh)).
-
 ## Streaming
 
 `stream: true` requests are cached like any other; streaming and plain requests share answers.
@@ -85,60 +61,6 @@ model server, runs the end-to-end checks against both pods, and rotates a key wh
   (`SEMCACHE_STREAM_USAGE=false` for a server that refuses `stream_options`).
 - **Not shared.** Identical streamed misses each go to the model: single-flight would hold back their first
   token until another request's answer had finished.
-
-## Configuration
-
-Every setting is an environment variable. `semcache config` prints the ones in force.
-
-**Model servers**
-
-| Variable | Default | |
-|---|---|---|
-| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway |
-| `SEMCACHE_UPSTREAM_API_KEY` | (none) | bearer token sent to it |
-| `SEMCACHE_FALLBACK_URL` | (empty) | a second server, tried when the first fails or its breaker is open |
-| `SEMCACHE_FALLBACK_MODEL` | (empty) | model name sent to the fallback; empty keeps the request's |
-| `SEMCACHE_FALLBACK_API_KEY` | (none) | bearer token sent to the fallback |
-| `SEMCACHE_UPSTREAM_TIMEOUT` | `120.0` | seconds to wait for a model server |
-| `SEMCACHE_BREAKER_FAILURES` | `5` | consecutive failures that open a breaker |
-| `SEMCACHE_BREAKER_RESET_SECONDS` | `30.0` | how long an open breaker skips its server before one trial request |
-| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials) |
-| `SEMCACHE_STREAM_USAGE` | `true` | ask for usage on streamed misses, so saved tokens are counted |
-
-**Matching**
-
-| Variable | Default | |
-|---|---|---|
-| `SEMCACHE_EMBED_URL` | `http://localhost:8001` | serves `POST /v1/embeddings` |
-| `SEMCACHE_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | the embedding model; changing it starts semantic matching afresh |
-| `SEMCACHE_EMBED_API_KEY` | (none) | bearer token sent to the embedding server |
-| `SEMCACHE_EMBED_TIMEOUT` | `2.0` | seconds to wait for an embedding; past it the request skips the cache |
-| `SEMCACHE_EMBED_CACHE_SIZE` | `10000` | vectors of recent questions kept in memory; 0 turns it off |
-| `SEMCACHE_THRESHOLD` | `0.95` | cosine similarity at or above which a stored answer is served |
-| `SEMCACHE_GUARD` | (empty) | word checks a semantic hit must also pass: `numbers`, `negation` |
-| `SEMCACHE_MAX_SEMANTIC_CHARS` | `2000` | longer questions are matched exactly only |
-| `SEMCACHE_MAX_TEMPERATURE` | `0.0` | requests sampled hotter than this are not cached |
-
-**Store**
-
-| Variable | Default | |
-|---|---|---|
-| `SEMCACHE_STORE` | `memory` | `memory` or `redis` |
-| `SEMCACHE_TTL_SECONDS` | `3600` | how long an answer is served |
-| `SEMCACHE_MAX_ENTRIES` | `50000` | memory store only: past it the oldest answers go first |
-| `SEMCACHE_REDIS_URL` | `redis://localhost:6379/0` | the Redis 8 to use |
-| `SEMCACHE_REDIS_PASSWORD` | (none) | its password, kept out of the URL |
-| `SEMCACHE_REDIS_TIMEOUT` | `0.5` | seconds per Redis call; past it the request skips the cache |
-
-**Access**
-
-| Variable | Default | |
-|---|---|---|
-| `SEMCACHE_API_KEYS_FILE` | (empty) | `name:key` lines; when set, clients must send one of the keys |
-| `SEMCACHE_PARTITION` | (empty) | whose answers may be shared: empty (everyone), `caller`, or `header:NAME` |
-| `SEMCACHE_ADMIN_TOKEN` | (none) | turns on `/admin`, and is the bearer token it needs |
-| `SEMCACHE_MAX_BODY_BYTES` | `4194304` | larger request bodies are refused with 413 |
-| `SEMCACHE_ACCESS_LOG` | `false` | one JSON line per chat request on the `semcache.access` logger |
 
 ## Who can use it
 
@@ -222,6 +144,84 @@ credential header there stops start-up.
 
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
 see [Configuration](#configuration). `/healthz`, `/readyz` (checks the store) and `/metrics`.
+
+## Run it on Kubernetes
+
+Each tagged release pushes a linux/amd64 and linux/arm64 image to `ghcr.io/sunilmehta-si/llm-semantic-cache`,
+with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-si/llm-semantic-cache:<tag>
+--repo sunilmehta-si/llm-semantic-cache`). [deploy/](deploy/) holds:
+
+- `semcache.yaml`: two replicas sharing Redis, settings in a ConfigMap, the admin token and API keys from a
+  Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
+  minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
+  streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
+- `redis.yaml`: a single Redis 8 without persistence, for trying it out.
+- `alerts.yaml`: Prometheus alerts (every upstream down, a breaker open, embedding or Redis failures, an
+  unreadable keys file, breaking streams), unit-tested with `promtool` in `alerts.test.yaml`.
+
+```bash
+kubectl create secret generic semcache --from-literal=admin-token="$(openssl rand -hex 32)" \
+  --from-file=api-keys=./api-keys
+kubectl apply -f deploy/redis.yaml -f deploy/semcache.yaml
+```
+
+CI applies these files unchanged (but for the image, built from the commit) to a kind cluster with a stub
+model server, runs the end-to-end checks against both pods, and rotates a key while they run
+([hack/e2e-kind.sh](hack/e2e-kind.sh)).
+
+## Configuration
+
+Every setting is an environment variable. `semcache config` prints the ones in force.
+
+**Model servers**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway |
+| `SEMCACHE_UPSTREAM_API_KEY` | (none) | bearer token sent to it |
+| `SEMCACHE_FALLBACK_URL` | (empty) | a second server, tried when the first fails or its breaker is open |
+| `SEMCACHE_FALLBACK_MODEL` | (empty) | model name sent to the fallback; empty keeps the request's |
+| `SEMCACHE_FALLBACK_API_KEY` | (none) | bearer token sent to the fallback |
+| `SEMCACHE_UPSTREAM_TIMEOUT` | `120.0` | seconds to wait for a model server |
+| `SEMCACHE_BREAKER_FAILURES` | `5` | consecutive failures that open a breaker |
+| `SEMCACHE_BREAKER_RESET_SECONDS` | `30.0` | how long an open breaker skips its server before one trial request |
+| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials) |
+| `SEMCACHE_STREAM_USAGE` | `true` | ask for usage on streamed misses, so saved tokens are counted |
+
+**Matching**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_EMBED_URL` | `http://localhost:8001` | serves `POST /v1/embeddings` |
+| `SEMCACHE_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | the embedding model; changing it starts semantic matching afresh |
+| `SEMCACHE_EMBED_API_KEY` | (none) | bearer token sent to the embedding server |
+| `SEMCACHE_EMBED_TIMEOUT` | `2.0` | seconds to wait for an embedding; past it the request skips the cache |
+| `SEMCACHE_EMBED_CACHE_SIZE` | `10000` | vectors of recent questions kept in memory; 0 turns it off |
+| `SEMCACHE_THRESHOLD` | `0.95` | cosine similarity at or above which a stored answer is served |
+| `SEMCACHE_GUARD` | (empty) | word checks a semantic hit must also pass: `numbers`, `negation` |
+| `SEMCACHE_MAX_SEMANTIC_CHARS` | `2000` | longer questions are matched exactly only |
+| `SEMCACHE_MAX_TEMPERATURE` | `0.0` | requests sampled hotter than this are not cached |
+
+**Store**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_STORE` | `memory` | `memory` or `redis` |
+| `SEMCACHE_TTL_SECONDS` | `3600` | how long an answer is served |
+| `SEMCACHE_MAX_ENTRIES` | `50000` | memory store only: past it the oldest answers go first |
+| `SEMCACHE_REDIS_URL` | `redis://localhost:6379/0` | the Redis 8 to use |
+| `SEMCACHE_REDIS_PASSWORD` | (none) | its password, kept out of the URL |
+| `SEMCACHE_REDIS_TIMEOUT` | `0.5` | seconds per Redis call; past it the request skips the cache |
+
+**Access**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_API_KEYS_FILE` | (empty) | `name:key` lines; when set, clients must send one of the keys |
+| `SEMCACHE_PARTITION` | (empty) | whose answers may be shared: empty (everyone), `caller`, or `header:NAME` |
+| `SEMCACHE_ADMIN_TOKEN` | (none) | turns on `/admin`, and is the bearer token it needs |
+| `SEMCACHE_MAX_BODY_BYTES` | `4194304` | larger request bodies are refused with 413 |
+| `SEMCACHE_ACCESS_LOG` | `false` | one JSON line per chat request on the `semcache.access` logger |
 
 ## Access log
 
