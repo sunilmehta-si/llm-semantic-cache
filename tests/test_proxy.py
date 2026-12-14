@@ -395,3 +395,21 @@ async def test_a_chunked_body_over_the_limit_is_refused_too():
 
     r = await h.http.post("/v1/chat/completions", content=chunks(), headers={"content-type": "application/json"})
     assert r.status_code == 413
+
+
+async def test_request_ids_and_trace_context_reach_the_model_but_client_credentials_do_not():
+    h = Harness()
+    tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    await h.ask(Q, headers={"traceparent": tp, "x-request-id": "r-1", "authorization": "Bearer client-key",
+                            "cookie": "session=1"})
+    await h.ask(Q, headers={"traceparent": tp}, temperature=1)      # bypass path too
+    for sent in h.primary.headers:
+        assert sent["traceparent"] == tp
+        assert "authorization" not in sent and "cookie" not in sent
+    assert h.primary.headers[0]["x-request-id"] == "r-1"
+
+
+def test_forwarding_a_credential_is_refused():
+    from semcache.config import Settings
+    with pytest.raises(ValueError, match="must not pass on authorization"):
+        Settings.from_env({"SEMCACHE_FORWARD_HEADERS": "x-request-id, Authorization"})

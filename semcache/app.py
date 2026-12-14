@@ -21,7 +21,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from .auth import ApiKeys
 from .breaker import CircuitBreaker
-from .config import Settings
+from .config import Settings, forwarded_headers
 from .embed import EmbedError, OpenAIEmbedder
 from .guard import conflict
 from .guard import parse as parse_guard
@@ -85,6 +85,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     if upstream.on_result is None:
         upstream.on_result = lambda name, outcome: m.upstream.labels(name, outcome).inc()
     flight = SingleFlight()
+    passed_on = forwarded_headers(s.forward_headers)
     keys = (ApiKeys(s.api_keys_file, on_reload=lambda outcome: m.key_reloads.labels(outcome).inc())
             if s.api_keys_file else None)
 
@@ -111,11 +112,16 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                    "x-semcache-age": str(int(time.time() - entry.created))}
         return JSONResponse(entry.response, headers=headers)
 
-    async def forward(body: dict, reason: str) -> Response:
+    def pass_on(request: Request) -> dict:
+        """The client headers the model should see too: request ids and trace context, so a trace that starts in
+        the client continues through the model server."""
+        return {h: request.headers[h] for h in passed_on if h in request.headers}
+
+    async def forward(body: dict, reason: str, headers: dict) -> Response:
         m.requests.labels("bypass").inc()
         m.bypass.labels(reason).inc()
         try:
-            reply = await upstream.chat(body)
+            reply = await upstream.chat(body, headers)
         except NoUpstream as e:
             return unavailable(e)
         return answer(reply, "bypass", {"x-semcache-bypass": reason})
@@ -164,12 +170,12 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
         reason = bypass_reason(body, s.max_temperature, request.headers)
         if reason:
-            return await forward(body, reason)
+            return await forward(body, reason, pass_on(request))
         partition = caller if s.partition == "caller" else ""
         if s.partition.startswith("header:"):
             partition = request.headers.get(s.partition[len("header:"):].strip(), "").strip()
             if not partition:   # no tenant named: sharing an answer could leak it, so do not cache
-                return await forward(body, "no-partition")
+                return await forward(body, "no-partition", pass_on(request))
 
         key = cache_key(body, s.embed_model, partition)
         start = time.perf_counter()
@@ -177,18 +183,18 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             entry = await store.get(key.exact)
         except Exception:  # Redis down, timed out, or a corrupt entry: answer without the cache
             m.store_errors.labels("get").inc()
-            return await forward(body, "store-error")
+            return await forward(body, "store-error", pass_on(request))
         if entry is not None:
             return cached(entry, "exact", 1.0)
         try:
             vec = await embedder.embed(key.question)
         except EmbedError:
-            return await forward(body, "embed-error")
+            return await forward(body, "embed-error", pass_on(request))
         try:
             found = await store.search(key.space, vec)
         except Exception:
             m.store_errors.labels("search").inc()
-            return await forward(body, "store-error")
+            return await forward(body, "store-error", pass_on(request))
         m.lookup.observe(time.perf_counter() - start)
         if found is not None:
             m.similarity.observe(found[1])
@@ -199,7 +205,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                 m.guarded.labels(why).inc()
 
         async def generate() -> Reply:
-            reply = await upstream.chat(body)
+            reply = await upstream.chat(body, pass_on(request))   # a shared call carries the first caller's ids
             why = storable(reply)
             if why is None:
                 try:

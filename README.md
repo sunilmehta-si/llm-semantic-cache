@@ -105,6 +105,9 @@ SEMCACHE_EMBED_MODEL=all-minilm semcache --host 0.0.0.0 --port 8080
 
 A server that wants a key gets one from `SEMCACHE_UPSTREAM_API_KEY`, `SEMCACHE_FALLBACK_API_KEY` or
 `SEMCACHE_EMBED_API_KEY`, sent as `Authorization: Bearer`; the keys are kept out of the settings' printed form.
+The client's own `Authorization` and cookies never reach the model; its `x-request-id`, `traceparent` and
+`tracestate` do (`SEMCACHE_FORWARD_HEADERS`), so a trace continues through the model server. Listing a
+credential header there stops start-up.
 
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
 see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the store) and `/metrics`.

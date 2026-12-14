@@ -29,6 +29,7 @@ class Settings:
     max_temperature: float = 0.0                   # requests sampled hotter than this are not cached
     breaker_failures: int = 5
     breaker_reset_seconds: float = 30.0
+    forward_headers: str = "x-request-id,traceparent,tracestate"  # client headers passed on to the model
     max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0
@@ -68,6 +69,11 @@ class Settings:
             raise ValueError(f"SEMCACHE_PARTITION must be empty, caller or header:NAME, got {self.partition!r}")
         if self.partition == "caller" and not self.api_keys_file:
             raise ValueError("SEMCACHE_PARTITION=caller needs SEMCACHE_API_KEYS_FILE: the caller is the key's name")
+        secret = {"authorization", "cookie", "proxy-authorization", "x-api-key", "api-key"}
+        leaked = secret.intersection(forwarded_headers(self.forward_headers))
+        if leaked:
+            raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
+                             "called with semcache's own key (SEMCACHE_UPSTREAM_API_KEY)")
         for name in ("upstream_url", "fallback_url", "embed_url"):
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
@@ -87,6 +93,10 @@ def unknown_variables(env=None) -> list[str]:
     known = {"SEMCACHE_" + f.name.upper() for f in fields(Settings)}
     return sorted(k for k in env if k.startswith("SEMCACHE_") and k not in known
                   and not k.startswith("SEMCACHE_TEST_") and not _SERVICE_LINKS.match(k))
+
+
+def forwarded_headers(value: str) -> tuple[str, ...]:
+    return tuple(h.strip().lower() for h in value.split(",") if h.strip())
 
 
 _KINDS = {int: "a whole number", float: "a number", str: "text", bool: "true or false"}

@@ -53,6 +53,7 @@ class FakeModel:
         self.name = name
         self.calls = 0
         self.bodies = []
+        self.headers = []
         self.status = 200
         self.doc = completion()
         self.delay = 0.0
@@ -61,6 +62,7 @@ class FakeModel:
     async def handler(self, request: httpx.Request):
         self.calls += 1
         self.bodies.append(json.loads(request.content))
+        self.headers.append(request.headers)
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.raise_error:

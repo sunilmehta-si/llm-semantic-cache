@@ -42,7 +42,7 @@ class Upstream:
         if self.on_result is not None:
             self.on_result(name, outcome)
 
-    async def chat(self, body: dict) -> Reply:
+    async def chat(self, body: dict, headers: dict | None = None) -> Reply:
         last: Reply | None = None
         for t in self.targets:
             if not t.breaker.allow():
@@ -51,7 +51,7 @@ class Upstream:
             payload = dict(body, model=t.model) if t.model else body
             start = time.perf_counter()
             try:
-                r = await t.client.post("/v1/chat/completions", json=payload)
+                r = await t.client.post("/v1/chat/completions", json=payload, headers=headers)
             except httpx.HTTPError as e:
                 t.breaker.failure()
                 self._report(t.name, "error")
