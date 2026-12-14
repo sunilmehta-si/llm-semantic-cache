@@ -20,6 +20,8 @@ class Entry:
     question: str
     response: dict
     created: float
+    model: str = ""
+    partition: str = ""
 
 
 class MemoryStore:
@@ -71,7 +73,7 @@ class MemoryStore:
     async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
         if key.exact in self.entries:
             self._drop(key.exact)
-        self.entries[key.exact] = Entry(key.space, key.question, response, self.clock())
+        self.entries[key.exact] = Entry(key.space, key.question, response, self.clock(), key.model, key.partition)
         self.vectors[key.exact] = vec.astype(np.float32)
         self.scopes.setdefault(key.space, []).append(key.exact)
         self._matrix.pop(key.space, None)
@@ -110,7 +112,8 @@ class RedisStore:
         if raw is None:
             return None
         d = json.loads(raw)
-        return Entry(d["scope"], d["question"], d["response"], d["created"])
+        return Entry(d["scope"], d["question"], d["response"], d["created"], d.get("model", ""),
+                     d.get("partition", ""))   # entries written before 0.3.0 have neither
 
     async def get(self, exact: str) -> Entry | None:
         return self._entry(await self.r.get(self._ek(exact)))
@@ -136,7 +139,8 @@ class RedisStore:
         return None
 
     async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
-        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": time.time()})
+        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": time.time(),
+                          "model": key.model, "partition": key.partition})
         vk = self._vk(key.space)
         async with self.r.pipeline(transaction=True) as p:
             p.set(self._ek(key.exact), doc, ex=self.ttl)

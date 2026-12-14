@@ -282,3 +282,20 @@ async def test_each_embedding_call_reports_its_time_and_outcome(respond, outcome
         with pytest.raises(EmbedError):
             await e.embed("q")
     assert seen == [(True, outcome)]
+
+
+async def test_an_entry_records_its_model_and_partition(store_kind):
+    store = make_store(store_kind)
+    k = cache_key(body("Q", model="qwen3-8b"), "e", partition="shop-a")
+    await store.put(k, unit([1.0, 0.0]), {"choices": []})
+    e = await store.get(k.exact)
+    assert (e.model, e.partition) == ("qwen3-8b", "shop-a")
+
+
+async def test_a_redis_entry_written_before_models_were_recorded_still_reads():
+    import json
+    store = make_store("redis")
+    old = {"scope": "s", "question": "q", "response": {"choices": []}, "created": 1.0}
+    await store.r.set(store._ek("x"), json.dumps(old))
+    e = await store.get("x")
+    assert e.question == "q" and (e.model, e.partition) == ("", "")

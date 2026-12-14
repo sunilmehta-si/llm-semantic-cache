@@ -33,6 +33,8 @@ class CacheKey:
     exact: str      # hex digest of scope + normalised question
     question: str   # the last user message, as sent
     space: str = "" # where the question's vector is searched: the scope under one embedding model
+    model: str = ""      # the request's model, kept with the answer so an operator can remove a model's answers
+    partition: str = ""  # the tenant, kept with the answer so a tenant's answers can be removed
 
     def __post_init__(self):
         if not self.space:
@@ -96,4 +98,6 @@ def cache_key(body: dict, embed_model: str = "", partition: str = "") -> CacheKe
         scope["partition"] = partition   # a tenant's answers are only ever served to that tenant
     scope = _digest(scope)
     space = _digest([scope, embed_model]) if embed_model else scope
-    return CacheKey(scope=scope, exact=_digest([scope, normalise(question)]), question=question, space=space)
+    model = body.get("model") if isinstance(body.get("model"), str) else ""
+    return CacheKey(scope=scope, exact=_digest([scope, normalise(question)]), question=question, space=space,
+                    model=model, partition=partition)
