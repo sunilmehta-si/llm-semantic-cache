@@ -48,3 +48,18 @@ def test_the_trial_redis_is_the_one_ci_tests_against():
     assert f"image: {ci}" in REDIS
     assert re.search(r"SEMCACHE_REDIS_URL: redis://semcache-redis:6379/0", SEMCACHE)
     assert "name: semcache-redis" in REDIS
+
+
+def test_every_metric_the_alerts_use_is_exported():
+    from semcache.metrics import Metrics
+    names = set()
+    for metric in Metrics().registry.collect():
+        names.add(metric.name)
+        if metric.type == "counter":                 # a labelled counter has no samples until first counted
+            names.add(metric.name + "_total")
+        if metric.type == "histogram":
+            names.update(metric.name + suffix for suffix in ("_bucket", "_count", "_sum"))
+        names.update(s.name for s in metric.samples)
+    alerts = (ROOT / "deploy/alerts.yaml").read_text()
+    used = set(re.findall(r"\b(semcache_[a-z_]+)\b", alerts))
+    assert used and used <= names, used - names
