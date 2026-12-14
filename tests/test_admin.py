@@ -130,3 +130,23 @@ def test_readme_admin_table_matches_the_routes():
     app = Harness(admin_token="t").app
     routes = {(m, r.path) for r in app.routes if r.path.startswith("/admin") for m in r.methods}
     assert documented == routes
+
+
+async def test_export_writes_every_answer_with_its_vector(store_kind):
+    import base64
+    import json
+
+    import numpy as np
+    h = Harness(store_kind, admin_token="admin-secret", partition="header:X-Tenant")
+    h.embedder.set(Q, 0.0)
+    await h.ask(Q, headers={"x-tenant": "acme"})
+    await h.ask("Where is my order?", headers={"x-tenant": "globex"}, model="qwen3-8b")
+    r = await h.http.get("/admin/export", headers=ADMIN)
+    assert r.headers["content-type"].startswith("application/x-ndjson")
+    rows = sorted((json.loads(line) for line in r.text.splitlines()), key=lambda x: x["question"])
+    assert [(x["question"], x["partition"], x["model"]) for x in rows] == [
+        (Q, "acme", "m"), ("Where is my order?", "globex", "qwen3-8b")]
+    vec = np.frombuffer(base64.b64decode(rows[0]["vector"]), dtype=np.float32)
+    assert vec.shape == (64,) and abs(vec[0] - 1.0) < 1e-6
+    assert rows[0]["response"]["choices"][0]["message"]["content"] == "It is 30 days."
+    assert (await h.http.get("/admin/export")).status_code == 401

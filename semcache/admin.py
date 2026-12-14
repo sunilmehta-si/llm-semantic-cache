@@ -4,12 +4,14 @@ Off unless SEMCACHE_ADMIN_TOKEN is set: without it every /admin path is a 404, s
 exposes nothing more. With it, each call must carry Authorization: Bearer <token>. The token is separate from the
 client keys: a client key can never flush the cache.
 """
+import base64
 import hmac
 import json
 import time
 
+import numpy as np
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .lookup import NoMetrics, decide
 from .store import MemoryStore
@@ -81,3 +83,21 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=()):
         if d.refused_by:
             out["refused_by"] = d.refused_by
         return out
+
+    @app.get("/admin/export")
+    async def export(request: Request):
+        """Every live answer as JSON lines, with its vector, for /admin/import: to carry a memory store across a
+        restart, or move answers from one store to another. Holds every tenant's questions and answers; treat the
+        file like the cache itself."""
+        if (refused := allowed(request)) is not None:
+            return refused
+
+        async def lines():
+            async for exact, e, vec in store.items():
+                row = {"exact": exact, "space": e.scope, "question": e.question, "response": e.response,
+                       "created": e.created, "model": e.model, "partition": e.partition,
+                       "vector": base64.b64encode(np.asarray(vec, dtype=np.float32).tobytes()).decode()
+                       if vec is not None else None}
+                yield json.dumps(row, separators=(",", ":")) + "\n"
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")

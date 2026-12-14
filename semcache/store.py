@@ -85,6 +85,12 @@ class MemoryStore:
     async def size(self) -> int:
         return len(self.entries)
 
+    async def items(self):
+        """Every live answer as (exact key, entry, vector or None), oldest first."""
+        for k, e in list(self.entries.items()):
+            if self._live(e):
+                yield k, e, self.vectors.get(k)
+
     async def delete(self, model: str | None = None, partition: str | None = None) -> int:
         """Remove the answers for a model, a partition, both, or (neither given) every answer. Returns how many."""
         doomed = [k for k, e in self.entries.items()
@@ -195,6 +201,33 @@ class RedisStore:
             if n:
                 await p.execute(raise_on_error=False)
         return n
+
+    async def items(self):
+        """Every live answer as (exact key, entry, vector or None), read a batch of keys at a time."""
+        batch = []
+        async for k in self.r.scan_iter(match=f"{self.prefix}:e:*", count=500):
+            batch.append(k)
+            if len(batch) >= 500:
+                async for item in self._items(batch):
+                    yield item
+                batch = []
+        async for item in self._items(batch):
+            yield item
+
+    async def _items(self, keys):
+        if not keys:
+            return
+        for k, raw in zip(keys, await self.r.mget(keys), strict=True):
+            if raw is None:
+                continue
+            e = self._entry(raw)
+            exact = (k.decode() if isinstance(k, bytes) else k)[len(self.prefix) + 3:]
+            try:
+                emb = await self.r.execute_command("VEMB", self._vk(e.scope), exact)
+            except Exception:  # the set expired or never held it: the answer can only be an exact hit
+                emb = None
+            vec = np.asarray([float(x) for x in emb], dtype=np.float32) if emb else None
+            yield exact, e, vec
 
     async def size(self) -> int:
         n = 0
