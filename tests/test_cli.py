@@ -60,3 +60,27 @@ def test_serve_passes_the_graceful_timeout_to_uvicorn(monkeypatch):
     assert seen["port"] == 9000 and seen["timeout_graceful_shutdown"] == 12.0
     main([])
     assert seen["port"] == 8080 and seen["timeout_graceful_shutdown"] == 25.0
+
+
+def test_readme_configuration_lists_every_setting_with_its_default():
+    import re
+    from dataclasses import fields
+    from pathlib import Path
+
+    from semcache.config import Settings
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("## Configuration", 1)[1].split("\n## ", 1)[0]
+    rows = dict(re.findall(r"^\| `(SEMCACHE_[A-Z_]+)` \| ([^|]+) \|", section, re.M))
+    want = {}
+    for f in fields(Settings):
+        v = f.default
+        if not f.repr:
+            shown = "(none)"
+        elif isinstance(v, bool):
+            shown = f"`{str(v).lower()}`"
+        elif v == "":
+            shown = "(empty)"
+        else:
+            shown = f"`{v}`"
+        want["SEMCACHE_" + f.name.upper()] = shown
+    assert {k: v.strip() for k, v in rows.items()} == want
