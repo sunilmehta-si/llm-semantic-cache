@@ -133,3 +133,44 @@ async def test_a_streamed_miss_that_fails_is_returned_as_the_error():
     r = await h.ask(Q, stream=True)
     assert r.status_code == 400 and r.headers["x-semcache"] == "miss"
     assert h.metric("semcache_not_stored_total", reason="status") == 1
+
+
+async def test_a_streamed_miss_records_usage_without_showing_it_to_a_client_that_did_not_ask():
+    h = Harness()
+    r = await h.ask(Q, stream=True)
+    assert h.primary.bodies[-1]["stream_options"] == {"include_usage": True}
+    assert '"usage"' not in r.text and r.text.endswith("data: [DONE]\n\n")
+    assert content(r) == "It is 30 days."
+    await h.ask(Q)
+    assert h.metric("semcache_tokens_saved_total") == 7
+
+
+async def test_a_client_that_asked_for_usage_still_gets_it():
+    h = Harness()
+    r = await h.ask(Q, stream=True, stream_options={"include_usage": True})
+    assert '"usage"' in r.text
+
+
+async def test_stream_usage_can_be_turned_off_for_servers_that_refuse_stream_options():
+    h = Harness(stream_usage=False)
+    await h.ask(Q, stream=True)
+    assert "stream_options" not in h.primary.bodies[-1]
+
+
+def test_drop_usage_keeps_every_other_event_whole():
+    from semcache.sse import DropUsage
+    raw = (b'data: {"choices":[{"index":0,"delta":{"content":"a"}}]}\n\n'
+           b'data: {"choices":[],"usage":{"completion_tokens":1}}\r\n\r\n'
+           b": keep-alive\n\ndata: [DONE]\n\n")
+    for size in (1, 5, len(raw)):
+        d, out = DropUsage(), b""
+        for i in range(0, len(raw), size):
+            out += d.feed(raw[i:i + size])
+        out += d.flush()
+        assert out == raw.replace(b'data: {"choices":[],"usage":{"completion_tokens":1}}\r\n\r\n', b"")
+
+
+def test_stream_usage_setting_parses_as_a_switch():
+    from semcache.config import Settings
+    assert Settings.from_env({"SEMCACHE_STREAM_USAGE": "false"}).stream_usage is False
+    assert Settings.from_env({"SEMCACHE_STREAM_USAGE": "1"}).stream_usage is True

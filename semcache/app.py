@@ -28,7 +28,7 @@ from .guard import parse as parse_guard
 from .keys import bypass_reason, cache_key
 from .metrics import Metrics
 from .singleflight import SingleFlight
-from .sse import Assembler, replay
+from .sse import Assembler, DropUsage, replay
 from .store import MemoryStore, RedisStore
 from .upstream import NoUpstream, Reply, Stream, Target, Upstream
 
@@ -148,19 +148,27 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             return streamed(reply, "bypass", {"x-semcache-bypass": reason})
         return answer(reply, "bypass", {"x-semcache-bypass": reason})
 
-    def streamed(st: Stream, result: str, extra: dict | None = None, tee=None) -> Response:
+    def streamed(st: Stream, result: str, extra: dict | None = None, tee=None, drop_usage=False) -> Response:
         """Pass a model's stream on as it arrives. tee, if given, sees every piece and is told at the end whether
-        the stream finished (it is given the exception otherwise)."""
+        the stream finished (it is given the exception otherwise). drop_usage hides the usage event semcache asked
+        for on the client's behalf."""
+        hide = DropUsage() if drop_usage else None
+
         async def body():
             try:
                 async for data in st.chunks():
                     if tee is not None:
                         tee.feed(data)
-                    yield data
+                    if hide is not None:
+                        data = hide.feed(data)
+                    if data:
+                        yield data
             except Exception as e:
                 if tee is not None:
                     await tee.close(e)
                 raise
+            if hide is not None and (rest := hide.flush()):
+                yield rest
             if tee is not None:
                 await tee.close(None)
 
@@ -223,6 +231,10 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         """A streaming miss is passed on as the model writes it and stored once it has ended. It is not shared with
         identical requests in flight (single-flight would hold the others' first token until this one finished)."""
         m.requests.labels("miss").inc()
+        opts = body.get("stream_options") or {}
+        add_usage = s.stream_usage and not opts.get("include_usage")
+        if add_usage:
+            body = {**body, "stream_options": {**opts, "include_usage": True}}
         try:
             reply = await upstream.stream(body, headers)
         except NoUpstream as e:
@@ -230,7 +242,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         if isinstance(reply, Reply):
             m.not_stored.labels("status").inc()
             return answer(reply, "miss")
-        return streamed(reply, "miss", tee=StoreWhenComplete(key, vec))
+        return streamed(reply, "miss", tee=StoreWhenComplete(key, vec), drop_usage=add_usage)
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):

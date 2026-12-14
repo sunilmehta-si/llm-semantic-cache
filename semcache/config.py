@@ -30,6 +30,8 @@ class Settings:
     breaker_failures: int = 5
     breaker_reset_seconds: float = 30.0
     forward_headers: str = "x-request-id,traceparent,tracestate"  # client headers passed on to the model
+    stream_usage: bool = True                      # ask the model for usage on streamed misses (and hide it from
+                                                   # clients that did not ask), so their saved tokens are counted
     max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0

@@ -112,3 +112,47 @@ class Assembler:
         if not self.done or self.bad or not self.choices:
             return None
         return self.completion()
+
+
+class DropUsage:
+    """Removes the usage-only event from a stream the client did not ask usage of.
+
+    semcache asks the model for usage on every streamed miss, so a stored answer records the tokens it saves; a
+    client that did not set stream_options.include_usage must still get the stream it asked for. Events are passed
+    on whole, as soon as each one is complete."""
+
+    def __init__(self):
+        self.buf = b""
+
+    def feed(self, data: bytes) -> bytes:
+        self.buf += data
+        out = []
+        while True:
+            i, n = _boundary(self.buf)
+            if i < 0:
+                break
+            ev, self.buf = self.buf[:i + n], self.buf[i + n:]
+            if not _usage_only(ev):
+                out.append(ev)
+        return b"".join(out)
+
+    def flush(self) -> bytes:
+        rest, self.buf = self.buf, b""
+        return rest
+
+
+def _boundary(buf: bytes) -> tuple[int, int]:
+    found = [(buf.find(sep), len(sep)) for sep in (b"\r\n\r\n", b"\n\n")]
+    found = [f for f in found if f[0] >= 0]
+    return min(found) if found else (-1, 0)
+
+
+def _usage_only(ev: bytes) -> bool:
+    data = b"".join(line[5:].strip() for line in ev.splitlines() if line.startswith(b"data:"))
+    if not data.startswith(b"{") or b'"usage"' not in data:
+        return False
+    try:
+        chunk = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(chunk, dict) and not chunk.get("choices") and bool(chunk.get("usage"))
