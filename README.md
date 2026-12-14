@@ -44,6 +44,30 @@ same question after a different conversation is a different question.
 Every response says what happened: `x-semcache: exact | semantic | miss | bypass`, plus `x-semcache-bypass`
 (the reason), `x-semcache-upstream` (`primary` or `fallback`) and `x-semcache-shared` (see below).
 
+## Run it on Kubernetes
+
+Each tagged release pushes a linux/amd64 and linux/arm64 image to `ghcr.io/sunilmehta-si/llm-semantic-cache`,
+with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-si/llm-semantic-cache:<tag>
+--repo sunilmehta-si/llm-semantic-cache`). [deploy/](deploy/) holds:
+
+- `semcache.yaml`: two replicas sharing Redis, settings in a ConfigMap, the admin token and API keys from a
+  Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
+  minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
+  streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
+- `redis.yaml`: a single Redis 8 without persistence, for trying it out.
+- `alerts.yaml`: Prometheus alerts (every upstream down, a breaker open, embedding or Redis failures, an
+  unreadable keys file, breaking streams), unit-tested with `promtool` in `alerts.test.yaml`.
+
+```bash
+kubectl create secret generic semcache --from-literal=admin-token="$(openssl rand -hex 32)" \
+  --from-file=api-keys=./api-keys
+kubectl apply -f deploy/redis.yaml -f deploy/semcache.yaml
+```
+
+CI applies these files unchanged (but for the image, built from the commit) to a kind cluster with a stub
+model server, runs the end-to-end checks against both pods, and rotates a key while they run
+([hack/e2e-kind.sh](hack/e2e-kind.sh)).
+
 ## Streaming
 
 `stream: true` requests are cached like any other; streaming and plain requests share answers.

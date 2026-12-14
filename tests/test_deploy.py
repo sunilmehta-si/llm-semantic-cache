@@ -70,3 +70,17 @@ def test_shutdown_fits_in_the_grace_period():
     pre_stop = int(re.search(r"sleep: \{seconds: (\d+)\}", SEMCACHE).group(1))
     graceful = float(re.search(r'--graceful-timeout, "(\d+)"', SEMCACHE).group(1))
     assert pre_stop + graceful < grace
+
+
+def test_readme_kubernetes_section_names_files_that_exist():
+    readme = (ROOT / "README.md").read_text()
+    section = readme.split("## Run it on Kubernetes", 1)[1].split("\n## ", 1)[0]
+    for name in re.findall(r"`([a-z.]+\.yaml)`", section):
+        assert (ROOT / "deploy" / name).exists(), name
+    assert "kubectl apply -f deploy/redis.yaml -f deploy/semcache.yaml" in section
+    for alert in ("every upstream down", "a breaker open", "unreadable keys file", "breaking streams"):
+        assert alert in section
+    alerts = (ROOT / "deploy/alerts.yaml").read_text()
+    for name in ("SemcacheEveryUpstreamDown", "SemcacheUpstreamBreakerOpen", "SemcacheApiKeysFileUnreadable",
+                 "SemcacheStreamsBreaking", "SemcacheEmbeddingFailing", "SemcacheStoreFailing"):
+        assert f"alert: {name}" in alerts
