@@ -12,7 +12,7 @@ client ──> semcache ──exact or close-enough match──> stored answer  
 
 ## How a request is answered
 
-1. **Bypass.** Streaming, tool calls, `n > 1`, `temperature` above `SEMCACHE_MAX_TEMPERATURE` (default 0, and
+1. **Bypass.** Tool calls, `n > 1`, `temperature` above `SEMCACHE_MAX_TEMPERATURE` (default 0, and
    a request without `temperature` counts as OpenAI's default of 1), and `Cache-Control: no-cache` go straight to
    the model. These answers are not repeatable, so serving a stored one would be wrong.
 2. **Exact match.** Same scope, same question after lower-casing and collapsing whitespace. No embedding call.
@@ -28,13 +28,31 @@ client ──> semcache ──exact or close-enough match──> stored answer  
 **Scope** is everything except the last user message: model, system prompt, earlier turns, `max_tokens`,
 sampling settings, `response_format`, `stop`, and any field a server adds (vLLM's `top_k` or
 `chat_template_kwargs`, OpenAI's `reasoning_effort`). Only fields that cannot change the answer are left out:
-`user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
+`stream`, `user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
 `temperature` is 0. Only the last user message is compared by meaning. So "What is
 the refund window?" under one shop's system prompt never gets the answer written for another shop, and the
 same question after a different conversation is a different question.
 
 Every response says what happened: `x-semcache: exact | semantic | miss | bypass`, plus `x-semcache-bypass`
 (the reason), `x-semcache-upstream` (`primary` or `fallback`) and `x-semcache-shared` (see below).
+
+## Streaming
+
+`stream: true` requests are cached like any other; streaming and plain requests share answers.
+
+- **Hit.** The stored answer is sent as OpenAI chunk events, about a word per event, then `data: [DONE]`, with a
+  usage event when `stream_options.include_usage` asks for one.
+- **Miss.** The model's stream is passed on as it is written (the first token is not held back for the rest)
+  and read on the way through; when it ends with `[DONE]` and `finish_reason: stop`, the answer is stored. A
+  stream that breaks, ends early or is cut off by `max_tokens` is not stored.
+- **Before the first byte** a streamed request gets the breakers and the fallback like any other; after it
+  there is nothing to fall back to, and a broken stream is cut off for the client too
+  (`semcache_upstream_requests_total{outcome="stream-broken"}`).
+- **Usage.** semcache asks the model for usage on a streamed miss, so the stored answer records the tokens it
+  saves, and removes that event from the stream of a client that did not ask for it
+  (`SEMCACHE_STREAM_USAGE=false` for a server that refuses `stream_options`).
+- **Not shared.** Identical streamed misses each go to the model: single-flight would hold back their first
+  token until another request's answer had finished.
 
 ## Who can use it
 

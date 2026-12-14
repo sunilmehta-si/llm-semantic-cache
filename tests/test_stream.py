@@ -174,3 +174,13 @@ def test_stream_usage_setting_parses_as_a_switch():
     from semcache.config import Settings
     assert Settings.from_env({"SEMCACHE_STREAM_USAGE": "false"}).stream_usage is False
     assert Settings.from_env({"SEMCACHE_STREAM_USAGE": "1"}).stream_usage is True
+
+
+def test_readme_no_longer_lists_streaming_as_a_bypass():
+    from pathlib import Path
+
+    from semcache.keys import IGNORED_FIELDS
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    bypass = readme.split("1. **Bypass.**", 1)[1].split("2. **Exact match.**", 1)[0]
+    assert "stream" not in bypass.lower()
+    assert "## Streaming" in readme and "stream" in IGNORED_FIELDS
