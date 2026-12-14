@@ -270,11 +270,15 @@ async def test_a_big_scope_is_searched_on_a_worker_thread(monkeypatch):
     from semcache.keys import cache_key
     from tests.test_parts import body
     vec = await h.embedder.embed("x")
+
+    def key(q):
+        return cache_key(body(q, system="You are a support bot."), h.settings.embed_model)
+
     for i in range(2000):
-        await h.store.put(cache_key(body(f"q{i}", system="You are a support bot.")), vec, completion())
+        await h.store.put(key(f"q{i}"), vec, completion())
     await h.ask("first search: 2,000 entries, on the event loop")
     assert calls == []
-    await h.store.put(cache_key(body("q2000", system="You are a support bot.")), vec, completion())
+    await h.store.put(key("q2000"), vec, completion())
     await h.ask("second search: 2,002 entries, on a thread")
     assert len(calls) == 1
 

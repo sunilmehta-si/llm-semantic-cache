@@ -16,7 +16,7 @@ from .keys import CacheKey
 
 @dataclass
 class Entry:
-    scope: str
+    scope: str      # the vector space the entry is searched in (scope + embedding model)
     question: str
     response: dict
     created: float
@@ -71,10 +71,10 @@ class MemoryStore:
     async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
         if key.exact in self.entries:
             self._drop(key.exact)
-        self.entries[key.exact] = Entry(key.scope, key.question, response, self.clock())
+        self.entries[key.exact] = Entry(key.space, key.question, response, self.clock())
         self.vectors[key.exact] = vec.astype(np.float32)
-        self.scopes.setdefault(key.scope, []).append(key.exact)
-        self._matrix.pop(key.scope, None)
+        self.scopes.setdefault(key.space, []).append(key.exact)
+        self._matrix.pop(key.space, None)
         while len(self.entries) > self.max_entries:
             self._drop(next(iter(self.entries)))
 
@@ -136,8 +136,8 @@ class RedisStore:
         return None
 
     async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
-        doc = json.dumps({"scope": key.scope, "question": key.question, "response": response, "created": time.time()})
-        vk = self._vk(key.scope)
+        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": time.time()})
+        vk = self._vk(key.space)
         async with self.r.pipeline(transaction=True) as p:
             p.set(self._ek(key.exact), doc, ex=self.ttl)
             p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")

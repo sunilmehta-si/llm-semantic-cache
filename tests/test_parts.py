@@ -123,3 +123,22 @@ async def test_a_redis_scope_set_expires_with_its_answers():
     await store.put(k, unit([1.0, 0.0]), {"answer": "a"})
     assert 0 < await store.r.ttl(store._vk(k.scope)) <= 120
     assert 0 < await store.r.ttl(store._ek(k.exact)) <= 120
+
+
+def test_the_embedding_model_names_the_vector_space_but_not_the_exact_key():
+    a, b = cache_key(body("Q"), "all-minilm"), cache_key(body("Q"), "nomic-embed-text")
+    assert a.exact == b.exact and a.scope == b.scope
+    assert a.space != b.space
+
+
+async def test_switching_embedding_model_does_not_mix_vector_lengths(store_kind):
+    """Before the space carried the model, a 768-dimension question searched a set of 384-dimension vectors: Redis
+    refused the VSIM and the memory store could not stack the matrix."""
+    store = make_store(store_kind)
+    small, big = cache_key(body("Q"), "all-minilm"), cache_key(body("Q2"), "nomic-embed-text")
+    await store.put(small, unit(np.ones(384)), {"choices": []})
+    assert await store.search(big.space, unit(np.ones(768))) is None
+    await store.put(big, unit(np.ones(768)), {"choices": []})
+    entry, score = await store.search(big.space, unit(np.ones(768)))
+    assert entry.question == "Q2" and score == pytest.approx(1.0, abs=1e-4)
+    assert await store.get(small.exact) is not None     # exact answers survive the switch

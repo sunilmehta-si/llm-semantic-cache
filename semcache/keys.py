@@ -25,6 +25,11 @@ class CacheKey:
     scope: str      # hex digest of the scope
     exact: str      # hex digest of scope + normalised question
     question: str   # the last user message, as sent
+    space: str = "" # where the question's vector is searched: the scope under one embedding model
+
+    def __post_init__(self):
+        if not self.space:
+            object.__setattr__(self, "space", self.scope)
 
 
 def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
@@ -56,8 +61,13 @@ def _digest(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def cache_key(body: dict) -> CacheKey:
+def cache_key(body: dict, embed_model: str = "") -> CacheKey:
+    """The keys for a cacheable request. Vectors from two embedding models cannot be compared (they differ in length,
+    and even at the same length their directions mean different things), so the vector search runs in a space named
+    by the scope and the embedding model: switching SEMCACHE_EMBED_MODEL starts semantic matching afresh while exact
+    hits, which need no vector, carry on."""
     msgs = body["messages"]
     question = msgs[-1]["content"]
     scope = _digest({"fields": {k: body[k] for k in SCOPE_FIELDS if k in body}, "history": msgs[:-1]})
-    return CacheKey(scope=scope, exact=_digest([scope, normalise(question)]), question=question)
+    space = _digest([scope, embed_model]) if embed_model else scope
+    return CacheKey(scope=scope, exact=_digest([scope, normalise(question)]), question=question, space=space)

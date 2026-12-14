@@ -126,7 +126,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         if reason:
             return await forward(body, reason)
 
-        key = cache_key(body)
+        key = cache_key(body, s.embed_model)
         start = time.perf_counter()
         try:
             entry = await store.get(key.exact)
@@ -140,7 +140,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         except EmbedError:
             return await forward(body, "embed-error")
         try:
-            found = await store.search(key.scope, vec)
+            found = await store.search(key.space, vec)
         except Exception:
             m.store_errors.labels("search").inc()
             return await forward(body, "store-error")
