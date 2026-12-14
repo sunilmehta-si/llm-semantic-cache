@@ -106,8 +106,8 @@ class RedisStore:
     (NOQUANT) so the similarity compared against the threshold is the exact cosine.
     """
 
-    def __init__(self, client, ttl: int, prefix: str = "semcache"):
-        self.r, self.ttl, self.prefix = client, int(ttl), prefix
+    def __init__(self, client, ttl: int, prefix: str = "semcache", clock=time.time):
+        self.r, self.ttl, self.prefix, self.clock = client, int(ttl), prefix, clock
 
     def _ek(self, exact: str) -> str:
         return f"{self.prefix}:e:{exact}"
@@ -147,7 +147,7 @@ class RedisStore:
         return None
 
     async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
-        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": time.time(),
+        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": self.clock(),
                           "model": key.model, "partition": key.partition})
         vk = self._vk(key.space)
         async with self.r.pipeline(transaction=True) as p:

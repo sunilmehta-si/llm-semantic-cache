@@ -1,5 +1,6 @@
 """Deciding how a request is answered: bypass, exact hit, semantic hit, or miss. Calls nothing but the store and
 the embedding server, so the same decision serves a real request and an operator's dry run (/admin/lookup)."""
+import re
 import time
 from dataclasses import dataclass
 
@@ -21,6 +22,18 @@ class Decision:
     closest: Entry | None = None        # the closest stored question in the scope, hit or not
     similarity: float | None = None     # its cosine similarity
     refused_by: str = ""                # the guard check that turned a semantic hit into a miss
+    too_old: bool = False               # a stored answer was found but is older than the client's max-age
+
+
+_MAX_AGE = re.compile(r"(?:^|,)\s*max-age\s*=\s*\"?(\d+)\"?\s*(?:,|$)")
+
+
+def max_age(headers) -> float | None:
+    """Cache-Control: max-age=N from the client: it accepts stored answers at most N seconds old. A request with
+    max-age=0 always reaches the model, and its answer is stored for the next request (no-cache would neither look
+    nor store)."""
+    m = _MAX_AGE.search(headers.get("cache-control", "").lower())
+    return float(m.group(1)) if m else None
 
 
 def partition_of(s, headers, caller: str | None) -> str | None:
@@ -59,12 +72,20 @@ async def decide(body: dict, headers, caller: str | None, *, s, store, embedder,
         return Decision("bypass", "no-partition")
 
     key = cache_key(body, s.embed_model, partition)
+    oldest = max_age(headers)
+    now = getattr(store, "clock", time.time)()   # the clock the store stamps answers with
     start = time.perf_counter()
     try:
         entry = await store.get(key.exact)
     except Exception:  # Redis down, timed out, or a corrupt entry: answer without the cache
         m.store_errors.labels("get").inc()
         return Decision("bypass", "store-error", key)
+    def stale(e) -> bool:
+        return oldest is not None and (oldest == 0 or now - e.created > oldest)
+
+    too_old = False
+    if entry is not None and stale(entry):
+        entry, too_old = None, True
     if entry is not None:
         return Decision("exact", key=key, entry=entry, closest=entry, similarity=1.0)
     try:
@@ -77,13 +98,19 @@ async def decide(body: dict, headers, caller: str | None, *, s, store, embedder,
         m.store_errors.labels("search").inc()
         return Decision("bypass", "store-error", key)
     m.lookup.observe(time.perf_counter() - start)
-    d = Decision("miss", key=key, vec=vec)
+    d = Decision("miss", key=key, vec=vec, too_old=too_old)
+    if too_old:
+        m.too_old.inc()
     if found is not None:
         d.closest, d.similarity = found
         m.similarity.observe(d.similarity)
         if d.similarity >= s.threshold:
             why = conflict(key.question, d.closest.question, guards)
-            if why is None:
+            if why is None and stale(d.closest):
+                if not d.too_old:                   # counted once a request, not again for the same entry
+                    m.too_old.inc()
+                d.too_old = True
+            elif why is None:
                 d.result, d.entry = "semantic", d.closest
             else:
                 d.refused_by = why

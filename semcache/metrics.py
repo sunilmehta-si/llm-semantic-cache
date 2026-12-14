@@ -45,4 +45,7 @@ class Metrics:
         self.embed_errors = Counter("semcache_embed_errors_total",
                                     "Embedding calls that failed, by how (timeout, connect, status-NNN, bad-response)",
                                     ["kind"], registry=r)
+        self.too_old = Counter("semcache_max_age_refused_total",
+                               "Stored answers not served because they were older than the client's max-age",
+                               registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

@@ -133,7 +133,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         usage = entry.response.get("usage") or {}
         m.tokens_saved.inc(int(usage.get("completion_tokens") or 0))
         headers = {"x-semcache": result, "x-semcache-similarity": f"{similarity:.4f}",
-                   "x-semcache-age": str(int(time.time() - entry.created))}
+                   "x-semcache-age": str(int(getattr(store, "clock", time.time)() - entry.created))}
         if body.get("stream"):   # the stored answer, in the form a streaming client reads
             include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
 

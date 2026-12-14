@@ -471,3 +471,38 @@ async def test_a_redis_that_stops_answering_costs_the_timeout_not_the_request():
         assert time.perf_counter() - start < 2
     finally:
         server.close()
+
+
+async def test_cache_control_max_age_refuses_answers_older_than_the_client_accepts(store_kind):
+    h = Harness(store_kind)
+    h.store.clock = h.clock
+    angles(h)
+    await h.ask(Q)
+    h.clock.t += 120                                          # the stored answer is now two minutes old
+    r = await h.ask(Q, headers={"cache-control": "max-age=300"})
+    assert r.headers["x-semcache"] == "exact" and r.headers["x-semcache-age"] == "120"
+    r = await h.ask(PARAPHRASE, headers={"cache-control": "max-age=60"})
+    assert r.headers["x-semcache"] == "miss"
+    r = await h.ask(Q, headers={"cache-control": "max-age=60"})
+    assert r.headers["x-semcache"] == "miss"                 # refreshed: the new answer replaces the old
+    r = await h.ask(Q, headers={"cache-control": "max-age=60"})
+    assert r.headers["x-semcache"] == "exact"
+    assert h.metric("semcache_max_age_refused_total") == 2
+    assert h.primary.calls == 3
+
+
+async def test_max_age_zero_asks_the_model_and_stores_the_answer():
+    h = Harness()
+    await h.ask(Q)
+    r = await h.ask(Q, headers={"cache-control": "max-age=0"})
+    assert r.headers["x-semcache"] == "miss" and h.primary.calls == 2
+    assert (await h.ask(Q)).headers["x-semcache"] == "exact"
+
+
+def test_max_age_parsing():
+    from semcache.lookup import max_age
+    assert max_age({"cache-control": "max-age=60"}) == 60
+    assert max_age({"cache-control": "private, Max-Age = 5 , foo"}) == 5
+    assert max_age({"cache-control": 'max-age="7"'}) == 7
+    assert max_age({"cache-control": "s-maxage=60"}) is None
+    assert max_age({}) is None
