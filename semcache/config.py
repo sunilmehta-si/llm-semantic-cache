@@ -27,6 +27,7 @@ class Settings:
     ttl_seconds: int = 3600
     store: str = "memory"                          # memory or redis
     redis_url: str = "redis://localhost:6379/0"
+    redis_timeout: float = 0.5                     # seconds per Redis call; past it the request skips the cache
     max_entries: int = 50_000                      # memory store only; the oldest entries go first
     max_temperature: float = 0.0                   # requests sampled hotter than this are not cached
     breaker_failures: int = 5
@@ -64,7 +65,7 @@ class Settings:
         if self.store not in ("memory", "redis"):
             raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {self.store!r}")
         for name in ("ttl_seconds", "max_entries", "max_body_bytes", "breaker_failures", "breaker_reset_seconds",
-                     "upstream_timeout", "embed_timeout"):
+                     "upstream_timeout", "embed_timeout", "redis_timeout"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
         if self.embed_cache_size < 0:

@@ -78,7 +78,12 @@ def build_upstream(s: Settings, metrics: Metrics) -> Upstream:
 def build_store(s: Settings):
     if s.store == "redis":
         import redis.asyncio as aioredis
-        return RedisStore(aioredis.from_url(s.redis_url), s.ttl_seconds)
+        # Without timeouts a Redis that stops answering (a failover, a full network buffer) holds every request on
+        # its first store call forever, and failing open never happens. With them a stalled Redis costs at most
+        # this long, then the request is a store-error bypass.
+        client = aioredis.from_url(s.redis_url, socket_timeout=s.redis_timeout,
+                                   socket_connect_timeout=s.redis_timeout)
+        return RedisStore(client, s.ttl_seconds)
     return MemoryStore(s.ttl_seconds, s.max_entries)
 
 

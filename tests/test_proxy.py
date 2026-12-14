@@ -446,3 +446,28 @@ async def test_a_failed_embedding_is_not_remembered():
     h.embedder.fail = False
     await h.ask(Q, system="other")
     assert h.embedder.calls == 2 and h.metric("semcache_embed_cache_total", result="hit") == 0
+
+
+async def test_a_redis_that_stops_answering_costs_the_timeout_not_the_request():
+    """A server that accepts the connection and never replies: the stall redis-py waits on forever without a
+    socket timeout."""
+    import asyncio
+    import time
+
+    from semcache.app import build_store
+    from semcache.config import Settings
+
+    async def silent(reader, writer):
+        await asyncio.sleep(3600)
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        store = build_store(Settings(store="redis", redis_url=f"redis://127.0.0.1:{port}/0", redis_timeout=0.2))
+        h = with_store(store)
+        start = time.perf_counter()
+        r = await asyncio.wait_for(h.ask(Q), timeout=5)
+        assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "store-error"
+        assert time.perf_counter() - start < 2
+    finally:
+        server.close()
