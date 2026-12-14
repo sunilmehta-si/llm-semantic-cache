@@ -119,3 +119,14 @@ async def test_lookup_in_a_tenants_partition():
     assert (await look("acme")).json()["result"] == "exact"
     assert (await look("globex")).json()["result"] == "miss"
     assert (await look("")).json()["reason"] == "no-partition"
+
+
+def test_readme_admin_table_matches_the_routes():
+    import re
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("## Admin API", 1)[1].split("\n## ", 1)[0]
+    documented = {(m, p) for m, p in re.findall(r"\| `(GET|POST|DELETE) (/admin/[a-z]+)", section)}
+    app = Harness(admin_token="t").app
+    routes = {(m, r.path) for r in app.routes if r.path.startswith("/admin") for m in r.methods}
+    assert documented == routes

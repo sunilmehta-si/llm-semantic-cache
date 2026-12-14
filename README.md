@@ -152,6 +152,24 @@ see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the 
 | `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |
 | `semcache_store_errors_total{op}` | store calls (get, search, put) that failed and were answered without the cache |
 
+## Admin API
+
+Off unless `SEMCACHE_ADMIN_TOKEN` is set; then every call needs `Authorization: Bearer` with that token (a client
+API key is never accepted), and without it every `/admin` path is a 404.
+
+| Call | What it does |
+|---|---|
+| `GET /admin/stats` | store, entries, generations in flight, each breaker's state, the settings that decide hits |
+| `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
+| `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
+| `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
+| `DELETE /admin/cache?all=true` | remove every answer (without a parameter the call is refused) |
+
+```bash
+curl -s -H "Authorization: Bearer $SEMCACHE_ADMIN_TOKEN" localhost:8080/admin/lookup \
+  -d '{"model":"m","temperature":0,"messages":[{"role":"user","content":"How long does shipping take?"}]}'
+```
+
 ## Choosing the threshold
 
 A semantic cache's failure is quiet: it answers a different question with confidence. `bench/threshold.py`
