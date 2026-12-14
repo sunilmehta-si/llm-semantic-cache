@@ -29,12 +29,12 @@ def partition_of(s, headers, caller: str | None) -> str | None:
     if s.partition == "caller":
         return caller or ""
     if s.partition.startswith("header:"):
-        return headers.get(s.partition[len("header:"):].strip(), "").strip() or None
+        return headers.get(s.partition[len("header:"):].strip().lower(), "").strip() or None
     return ""
 
 
 class NoMetrics:
-    """Stands in for Metrics on a dry run, so looking at the cache does not change what /metrics reports."""
+    """Stands in for Metrics on a dry run, so looking at the cache does not count as a request in /metrics."""
 
     class _Any:
         def labels(self, *a):

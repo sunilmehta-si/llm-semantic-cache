@@ -78,3 +78,44 @@ async def test_remove_everything_needs_all_true(store_kind):
 async def test_delete_needs_the_token():
     h = Harness(admin_token="admin-secret")
     assert (await h.http.delete("/admin/cache", params={"all": "true"})).status_code == 401
+
+
+def chat(question, **fields):
+    return {"model": "m", "temperature": 0, "messages": [{"role": "system", "content": "You are a support bot."},
+                                                         {"role": "user", "content": question}], **fields}
+
+
+async def test_lookup_explains_a_near_miss_without_calling_the_model():
+    h = Harness(admin_token="admin-secret")
+    h.embedder.set(Q, 0.0)
+    h.embedder.set("How long does shipping take?", 30.0)             # cosine 0.866
+    await h.ask(Q)
+    r = await h.http.post("/admin/lookup", json=chat("How long does shipping take?"), headers=ADMIN)
+    got = r.json()
+    assert got["result"] == "miss" and got["threshold"] == 0.95
+    assert got["closest"]["question"] == Q and got["closest"]["similarity"] == 0.866
+    assert h.primary.calls == 1
+    assert h.metric("semcache_requests_total", result="miss") == 1    # the dry run is not counted
+
+
+async def test_lookup_shows_hits_and_guard_refusals():
+    h = Harness(admin_token="admin-secret", guard="numbers")
+    h.embedder.set("Tax brackets for 2024", 0.0)
+    h.embedder.set("Tax brackets for 2025", 2.0)
+    await h.ask("Tax brackets for 2024")
+    exact = (await h.http.post("/admin/lookup", json=chat("tax brackets for 2024"), headers=ADMIN)).json()
+    assert exact["result"] == "exact" and exact["closest"]["similarity"] == 1.0
+    guarded = (await h.http.post("/admin/lookup", json=chat("Tax brackets for 2025"), headers=ADMIN)).json()
+    assert guarded["result"] == "miss" and guarded["refused_by"] == "numbers"
+    bypass = (await h.http.post("/admin/lookup", json=chat("x", temperature=0.9), headers=ADMIN)).json()
+    assert bypass == {"result": "bypass", "threshold": 0.95, "reason": "temperature"}
+
+
+async def test_lookup_in_a_tenants_partition():
+    h = Harness(admin_token="admin-secret", partition="header:X-Tenant")
+    await h.ask(Q, headers={"x-tenant": "acme"})
+    def look(p):
+        return h.http.post("/admin/lookup", json=chat(Q), params={"partition": p} if p else None, headers=ADMIN)
+    assert (await look("acme")).json()["result"] == "exact"
+    assert (await look("globex")).json()["result"] == "miss"
+    assert (await look("")).json()["reason"] == "no-partition"

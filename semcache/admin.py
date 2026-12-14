@@ -5,14 +5,17 @@ exposes nothing more. With it, each call must carry Authorization: Bearer <token
 client keys: a client key can never flush the cache.
 """
 import hmac
+import json
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from .lookup import NoMetrics, decide
 from .store import MemoryStore
 
 
-def install(app: FastAPI, s, store, upstream, flight):
+def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=()):
     token = s.admin_token.encode()
 
     def allowed(request: Request) -> JSONResponse | None:
@@ -48,3 +51,33 @@ def install(app: FastAPI, s, store, upstream, flight):
             return JSONResponse({"error": {"message": "give model=, partition=, or all=true to remove every answer",
                                            "type": "invalid_request_error"}}, status_code=400)
         return {"removed": await store.delete(model=model, partition=partition)}
+
+    @app.post("/admin/lookup")
+    async def lookup(request: Request, partition: str = ""):
+        """What the cache would do with this chat request, without calling the model or counting a request: the
+        result, the closest stored question and its similarity, the threshold, and the guard check that refused
+        a hit. For tuning the threshold on the questions users actually ask. ?partition= names the tenant."""
+        if (refused := allowed(request)) is not None:
+            return refused
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": {"message": "body must be a chat request", "type": "invalid_request"}},
+                                status_code=400)
+        headers = dict(request.headers)
+        headers.pop("cache-control", None)
+        if s.partition.startswith("header:"):
+            headers[s.partition[len("header:"):].strip().lower()] = partition
+        d = await decide(body, headers, partition or None, s=s, store=store, embedder=embedder, guards=guards,
+                         m=NoMetrics())
+        out = {"result": d.result, "threshold": s.threshold}
+        if d.reason:
+            out["reason"] = d.reason
+        if d.closest is not None:
+            out["closest"] = {"question": d.closest.question, "similarity": round(d.similarity, 4),
+                              "age_seconds": int(time.time() - d.closest.created)}
+        if d.refused_by:
+            out["refused_by"] = d.refused_by
+        return out
