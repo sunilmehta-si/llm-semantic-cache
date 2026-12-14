@@ -303,3 +303,14 @@ async def test_a_redis_entry_written_before_models_were_recorded_still_reads():
     await store.r.set(store._ek("x"), json.dumps(old))
     e = await store.get("x")
     assert e.question == "q" and (e.model, e.partition) == ("", "")
+
+
+async def test_the_redis_password_can_come_from_its_own_variable():
+    from semcache.app import build_store
+    s = Settings.from_env({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": "redis://redis:6379/0",
+                           "SEMCACHE_REDIS_PASSWORD": "hunter2"})
+    store = build_store(s)
+    assert store.r.connection_pool.connection_kwargs["password"] == "hunter2"
+    assert "hunter2" not in repr(s)
+    assert "password" not in build_store(Settings(store="redis")).r.connection_pool.connection_kwargs
+

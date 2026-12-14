@@ -27,6 +27,7 @@ class Settings:
     ttl_seconds: int = 3600
     store: str = "memory"                          # memory or redis
     redis_url: str = "redis://localhost:6379/0"
+    redis_password: str = field(default="", repr=False)  # so the password need not sit in SEMCACHE_REDIS_URL
     redis_timeout: float = 0.5                     # seconds per Redis call; past it the request skips the cache
     max_entries: int = 50_000                      # memory store only; the oldest entries go first
     max_temperature: float = 0.0                   # requests sampled hotter than this are not cached

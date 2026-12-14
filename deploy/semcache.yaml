@@ -54,6 +54,9 @@ spec:
             - name: SEMCACHE_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef: {name: semcache, key: admin-token}
+            - name: SEMCACHE_REDIS_PASSWORD     # for a Redis with a password; the trial Redis has none
+              valueFrom:
+                secretKeyRef: {name: semcache, key: redis-password, optional: true}
           volumeMounts:
             # The whole secret is mounted as a directory (no subPath), so a rotated key file reaches the pod and
             # semcache re-reads it without a restart.

@@ -81,8 +81,9 @@ def build_store(s: Settings):
         # Without timeouts a Redis that stops answering (a failover, a full network buffer) holds every request on
         # its first store call forever, and failing open never happens. With them a stalled Redis costs at most
         # this long, then the request is a store-error bypass.
+        extra = {"password": s.redis_password} if s.redis_password else {}
         client = aioredis.from_url(s.redis_url, socket_timeout=s.redis_timeout,
-                                   socket_connect_timeout=s.redis_timeout)
+                                   socket_connect_timeout=s.redis_timeout, **extra)
         return RedisStore(client, s.ttl_seconds)
     return MemoryStore(s.ttl_seconds, s.max_entries)
 

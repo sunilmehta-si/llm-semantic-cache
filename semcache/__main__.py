@@ -10,7 +10,7 @@ import json
 import sys
 from dataclasses import asdict
 
-SECRETS = ("upstream_api_key", "fallback_api_key", "embed_api_key", "admin_token")
+SECRETS = ("upstream_api_key", "fallback_api_key", "embed_api_key", "admin_token", "redis_password")
 
 
 def show_config(env=None, out=sys.stdout) -> int:
