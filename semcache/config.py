@@ -89,9 +89,11 @@ class Settings:
 
 
 # Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called
-# "semcache" brings SEMCACHE_PORT, SEMCACHE_SERVICE_HOST, SEMCACHE_PORT_8080_TCP_ADDR and so on. They are not
-# settings and not typos.
-_SERVICE_LINKS = re.compile(r"SEMCACHE_(SERVICE_HOST|SERVICE_PORT(_.*)?|PORT(_\d+_(TCP|UDP|SCTP)(_.*)?)?)$")
+# "semcache" brings SEMCACHE_PORT, SEMCACHE_SERVICE_HOST, SEMCACHE_PORT_8080_TCP_ADDR and so on, and one called
+# "semcache-redis" brings SEMCACHE_REDIS_PORT, SEMCACHE_REDIS_SERVICE_HOST, ... They are not settings and not typos.
+# (deploy/semcache.yaml turns them off with enableServiceLinks: false; this is for pods that do not.)
+_SERVICE_LINKS = re.compile(
+    r"SEMCACHE_([A-Z0-9_]+_)?(SERVICE_HOST|SERVICE_PORT(_.*)?|PORT(_\d+_(TCP|UDP|SCTP)(_.*)?)?)$")
 
 
 def unknown_variables(env=None) -> list[str]:

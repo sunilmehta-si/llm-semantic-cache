@@ -213,8 +213,12 @@ def test_a_misspelt_setting_is_reported_but_kubernetes_service_variables_are_not
            "SEMCACHE_PORT": "tcp://10.0.0.1:8080", "SEMCACHE_SERVICE_HOST": "10.0.0.1",
            "SEMCACHE_SERVICE_PORT": "8080", "SEMCACHE_SERVICE_PORT_HTTP": "8080",
            "SEMCACHE_PORT_8080_TCP": "tcp://10.0.0.1:8080", "SEMCACHE_PORT_8080_TCP_ADDR": "10.0.0.1",
-           "SEMCACHE_PORT_8080_TCP_PORT": "8080", "SEMCACHE_PORT_8080_TCP_PROTO": "tcp", "OTHER": "x"}
-    assert unknown_variables(env) == ["SEMCACHE_TRESHOLD"]
+           "SEMCACHE_PORT_8080_TCP_PORT": "8080", "SEMCACHE_PORT_8080_TCP_PROTO": "tcp", "OTHER": "x",
+           # a Service named semcache-redis, as deploy/redis.yaml makes (found by the kind test)
+           "SEMCACHE_REDIS_PORT": "tcp://10.0.0.2:6379", "SEMCACHE_REDIS_SERVICE_HOST": "10.0.0.2",
+           "SEMCACHE_REDIS_SERVICE_PORT_REDIS": "6379", "SEMCACHE_REDIS_PORT_6379_TCP_ADDR": "10.0.0.2",
+           "SEMCACHE_REDIS_TIMEOUT_TYPO": "1"}
+    assert unknown_variables(env) == ["SEMCACHE_REDIS_TIMEOUT_TYPO", "SEMCACHE_TRESHOLD"]
 
 
 def test_no_setting_collides_with_a_kubernetes_service_variable():

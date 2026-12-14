@@ -37,6 +37,7 @@ spec:
       labels: {app.kubernetes.io/name: semcache}
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false    # no host and port variables named after the namespace's Services
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
