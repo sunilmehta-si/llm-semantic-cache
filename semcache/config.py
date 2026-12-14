@@ -29,14 +29,46 @@ class Settings:
         env = os.environ if env is None else env
         values = {}
         for f in fields(cls):
-            raw = env.get("SEMCACHE_" + f.name.upper())
+            name = "SEMCACHE_" + f.name.upper()
+            raw = env.get(name)
             if raw is None:
                 continue
-            values[f.name] = type(f.default)(raw)
+            try:
+                values[f.name] = _parse(type(f.default), raw)
+            except ValueError:
+                raise ValueError(f"{name} must be {_KINDS[type(f.default)]}, got {raw!r}") from None
         s = cls(**values)
-        if not 0.0 < s.threshold <= 1.0:
-            raise ValueError(f"SEMCACHE_THRESHOLD must be in (0, 1], got {s.threshold}")
-        parse_guard(s.guard)
-        if s.store not in ("memory", "redis"):
-            raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {s.store!r}")
+        s.validate()
         return s
+
+    def validate(self):
+        """Refuse settings that would start a proxy that cannot work, naming the variable to fix."""
+        if not 0.0 < self.threshold <= 1.0:
+            raise ValueError(f"SEMCACHE_THRESHOLD must be in (0, 1], got {self.threshold}")
+        parse_guard(self.guard)
+        if self.store not in ("memory", "redis"):
+            raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {self.store!r}")
+        for name in ("ttl_seconds", "max_entries", "breaker_failures", "breaker_reset_seconds", "upstream_timeout",
+                     "embed_timeout"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
+        if self.max_temperature < 0:
+            raise ValueError(f"SEMCACHE_MAX_TEMPERATURE must be 0 or more, got {self.max_temperature}")
+        for name in ("upstream_url", "fallback_url", "embed_url"):
+            url = getattr(self, name)
+            if url and not url.startswith(("http://", "https://")):
+                raise ValueError(f"SEMCACHE_{name.upper()} must start with http:// or https://, got {url!r}")
+
+
+_KINDS = {int: "a whole number", float: "a number", str: "text", bool: "true or false"}
+
+
+def _parse(kind, raw: str):
+    if kind is bool:
+        v = raw.strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off", ""):
+            return False
+        raise ValueError(raw)
+    return kind(raw.strip()) if kind is not str else raw

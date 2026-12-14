@@ -87,6 +87,25 @@ def test_settings_from_env():
         Settings.from_env({"SEMCACHE_STORE": "memcached"})
 
 
+@pytest.mark.parametrize("env,message", [
+    ({"SEMCACHE_TTL_SECONDS": "1h"}, "SEMCACHE_TTL_SECONDS must be a whole number, got '1h'"),
+    ({"SEMCACHE_TTL_SECONDS": "0"}, "SEMCACHE_TTL_SECONDS must be above 0"),
+    ({"SEMCACHE_MAX_ENTRIES": "-1"}, "SEMCACHE_MAX_ENTRIES must be above 0"),
+    ({"SEMCACHE_BREAKER_FAILURES": "0"}, "SEMCACHE_BREAKER_FAILURES must be above 0"),
+    ({"SEMCACHE_EMBED_TIMEOUT": "0"}, "SEMCACHE_EMBED_TIMEOUT must be above 0"),
+    ({"SEMCACHE_MAX_TEMPERATURE": "-0.1"}, "SEMCACHE_MAX_TEMPERATURE must be 0 or more"),
+    ({"SEMCACHE_UPSTREAM_URL": "localhost:8000"}, "SEMCACHE_UPSTREAM_URL must start with http:// or https://"),
+    ({"SEMCACHE_THRESHOLD": "high"}, "SEMCACHE_THRESHOLD must be a number, got 'high'"),
+])
+def test_bad_settings_name_the_variable_to_fix(env, message):
+    with pytest.raises(ValueError, match=message.replace("(", r"\(").replace("+", r"\+")):
+        Settings.from_env(env)
+
+
+def test_settings_tolerate_surrounding_spaces():
+    assert Settings.from_env({"SEMCACHE_TTL_SECONDS": " 60 "}).ttl_seconds == 60
+
+
 async def test_search_returns_the_closest_live_entry(store_kind):
     store = make_store(store_kind)
     k1, k2 = cache_key(body("a")), cache_key(body("b"))
