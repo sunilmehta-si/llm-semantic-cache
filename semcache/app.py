@@ -147,7 +147,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
-        if keys is not None and keys.caller(request.headers.get("authorization")) is None:
+        caller = keys.caller(request.headers.get("authorization")) if keys is not None else None
+        if keys is not None and caller is None:
             m.rejected.labels("unauthorized").inc()
             return unauthorized()
         raw = await read_body(request)
@@ -163,8 +164,13 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         reason = bypass_reason(body, s.max_temperature, request.headers)
         if reason:
             return await forward(body, reason)
+        partition = caller if s.partition == "caller" else ""
+        if s.partition.startswith("header:"):
+            partition = request.headers.get(s.partition[len("header:"):].strip(), "").strip()
+            if not partition:   # no tenant named: sharing an answer could leak it, so do not cache
+                return await forward(body, "no-partition")
 
-        key = cache_key(body, s.embed_model)
+        key = cache_key(body, s.embed_model, partition)
         start = time.perf_counter()
         try:
             entry = await store.get(key.exact)

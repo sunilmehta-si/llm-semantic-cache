@@ -83,7 +83,7 @@ def _digest(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def cache_key(body: dict, embed_model: str = "") -> CacheKey:
+def cache_key(body: dict, embed_model: str = "", partition: str = "") -> CacheKey:
     """The keys for a cacheable request. Vectors from two embedding models cannot be compared (they differ in length,
     and even at the same length their directions mean different things), so the vector search runs in a space named
     by the scope and the embedding model: switching SEMCACHE_EMBED_MODEL starts semantic matching afresh while exact
@@ -93,6 +93,9 @@ def cache_key(body: dict, embed_model: str = "") -> CacheKey:
     fields = {k: v for k, v in body.items() if k not in IGNORED_FIELDS}
     if fields.get("temperature") == 0:
         fields.pop("seed", None)   # greedy decoding does not sample, so the seed cannot change the answer
-    scope = _digest({"fields": fields, "history": msgs[:-1]})
+    scope = {"fields": fields, "history": msgs[:-1]}
+    if partition:
+        scope["partition"] = partition   # a tenant's answers are only ever served to that tenant
+    scope = _digest(scope)
     space = _digest([scope, embed_model]) if embed_model else scope
     return CacheKey(scope=scope, exact=_digest([scope, normalise(question)]), question=question, space=space)

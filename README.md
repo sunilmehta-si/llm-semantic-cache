@@ -51,6 +51,17 @@ Then a chat request without `Authorization: Bearer` and one of those keys gets `
 the cache is looked at. Only SHA-256 digests of the keys are kept in memory. `/healthz`, `/readyz` and
 `/metrics` stay open for probes and scrapers. Without the file, anyone who can reach the proxy can use it.
 
+By default every caller shares one cache: right for one application in front of one model, wrong for tenants
+whose answers must stay their own. `SEMCACHE_PARTITION` keeps them apart:
+
+| `SEMCACHE_PARTITION` | Answers shared between |
+|---|---|
+| empty (default) | every caller |
+| `caller` | requests with the same key's name (needs `SEMCACHE_API_KEYS_FILE`) |
+| `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`) |
+
+The partition is part of the scope, so a tenant's answer is never a hit, exact or semantic, for another tenant.
+
 ## What keeps it safe under load
 
 - **Single-flight.** 50 identical requests that miss at the same time make **one** model call; the other 49 wait

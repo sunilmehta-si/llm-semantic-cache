@@ -64,3 +64,41 @@ def test_readme_key_file_example_parses():
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     example = readme.split("`name:key` lines:\n\n```\n", 1)[1].split("```", 1)[0]
     assert sorted(parse_keys(example).values()) == ["shop-a", "shop-b"]
+
+
+async def test_partitioned_by_caller_one_tenant_never_gets_anothers_answer(tmp_path, store_kind):
+    h = Harness(store_kind, api_keys_file=keyfile(tmp_path), partition="caller")
+    a, b = {"authorization": "Bearer sk-aaa"}, {"authorization": "Bearer sk-bbb"}
+    h.embedder.set(Q, 0.0)
+    h.embedder.set("What's the return window?", 5.0)
+    await h.ask(Q, headers=a)
+    assert (await h.ask(Q, headers=b)).headers["x-semcache"] == "miss"
+    assert (await h.ask("What's the return window?", headers=b)).headers["x-semcache"] == "semantic"
+    assert (await h.ask(Q, headers=a)).headers["x-semcache"] == "exact"
+    assert h.primary.calls == 2
+
+
+async def test_partitioned_by_header(store_kind):
+    h = Harness(store_kind, partition="header:X-Tenant")
+    await h.ask(Q, headers={"x-tenant": "acme"})
+    assert (await h.ask(Q, headers={"x-tenant": "globex"})).headers["x-semcache"] == "miss"
+    assert (await h.ask(Q, headers={"x-tenant": "acme"})).headers["x-semcache"] == "exact"
+
+
+async def test_without_the_partition_header_nothing_is_cached():
+    h = Harness(partition="header:X-Tenant")
+    for _ in range(2):
+        r = await h.ask(Q)
+        assert r.headers["x-semcache-bypass"] == "no-partition"
+    assert h.primary.calls == 2 and await h.store.size() == 0
+
+
+@pytest.mark.parametrize("value,message", [
+    ("tenant", "SEMCACHE_PARTITION must be empty, caller or header:NAME"),
+    ("header:", "SEMCACHE_PARTITION must be empty, caller or header:NAME"),
+    ("caller", "needs SEMCACHE_API_KEYS_FILE"),
+])
+def test_bad_partition_settings(value, message):
+    from semcache.config import Settings
+    with pytest.raises(ValueError, match=message):
+        Settings.from_env({"SEMCACHE_PARTITION": value})

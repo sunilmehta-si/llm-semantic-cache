@@ -18,6 +18,8 @@ class Settings:
     fallback_api_key: str = field(default="", repr=False)
     embed_api_key: str = field(default="", repr=False)
     api_keys_file: str = ""                        # name:key per line; when set, clients must send one of the keys
+    partition: str = ""                            # whose answers may be shared: "" all callers, "caller" (the key's
+                                                   # name), or "header:NAME" (the value of a request header)
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
     guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
     ttl_seconds: int = 3600
@@ -61,6 +63,11 @@ class Settings:
                 raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
         if self.max_temperature < 0:
             raise ValueError(f"SEMCACHE_MAX_TEMPERATURE must be 0 or more, got {self.max_temperature}")
+        if self.partition not in ("", "caller") and not (self.partition.startswith("header:")
+                                                          and self.partition[len("header:"):].strip()):
+            raise ValueError(f"SEMCACHE_PARTITION must be empty, caller or header:NAME, got {self.partition!r}")
+        if self.partition == "caller" and not self.api_keys_file:
+            raise ValueError("SEMCACHE_PARTITION=caller needs SEMCACHE_API_KEYS_FILE: the caller is the key's name")
         for name in ("upstream_url", "fallback_url", "embed_url"):
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
