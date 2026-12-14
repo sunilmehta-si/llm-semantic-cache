@@ -1,0 +1,78 @@
+import json
+
+import pytest
+
+from semcache.sse import DONE, Assembler, replay
+from tests.conftest import completion
+
+
+def chunks(events):
+    return [json.loads(e[6:]) for e in events if e != DONE]
+
+
+def test_replay_streams_a_stored_answer_in_openai_chunks():
+    ev = replay(completion("It is 30 days."))
+    assert ev[-1] == DONE
+    cs = chunks(ev)
+    assert all(c["object"] == "chat.completion.chunk" and c["id"] == "chatcmpl-1" for c in cs)
+    assert cs[0]["choices"][0]["delta"] == {"role": "assistant", "content": ""}
+    assert "".join(c["choices"][0]["delta"].get("content", "") for c in cs) == "It is 30 days."
+    assert [c["choices"][0]["delta"]["content"] for c in cs[1:-1]] == ["It ", "is ", "30 ", "days."]
+    assert cs[-1]["choices"][0] == {"index": 0, "delta": {}, "finish_reason": "stop"}
+    assert not any("usage" in c for c in cs)
+
+
+def test_replay_ends_with_usage_when_asked():
+    cs = chunks(replay(completion(completion_tokens=7), include_usage=True))
+    assert cs[-1]["choices"] == [] and cs[-1]["usage"]["completion_tokens"] == 7
+
+
+@pytest.mark.parametrize("split", [1, 7, 64, 10_000])
+def test_assembling_a_replay_gives_back_the_answer_however_the_bytes_arrive(split):
+    doc = completion("Line one.\n\nLine two, with  two spaces.")
+    raw = b"".join(replay(doc, include_usage=True))
+    a = Assembler()
+    for i in range(0, len(raw), split):
+        a.feed(raw[i:i + split])
+    got = a.complete()
+    assert got["choices"][0]["message"]["content"] == doc["choices"][0]["message"]["content"]
+    assert got["choices"][0]["finish_reason"] == "stop"
+    assert got["usage"] == doc["usage"] and got["id"] == doc["id"] and got["model"] == doc["model"]
+
+
+def test_crlf_events_and_keep_alive_comments():
+    a = Assembler()
+    a.feed(b": keep-alive\r\n\r\n")
+    a.feed(b'data: {"id":"x","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\r\n\r\n')
+    a.feed(b"data: [DONE]\r\n\r\n")
+    assert a.complete()["choices"][0]["message"]["content"] == "hi"
+
+
+def test_a_stream_without_done_is_not_complete():
+    raw = b"".join(replay(completion()))
+    a = Assembler()
+    a.feed(raw[: -len(DONE)])
+    assert a.complete() is None
+    assert a.completion()["choices"][0]["message"]["content"] == "It is 30 days."
+
+
+def test_a_garbled_event_spoils_the_stream():
+    a = Assembler()
+    a.feed(b"data: {not json\n\n" + DONE)
+    assert a.complete() is None
+
+
+def test_a_streamed_tool_call_is_marked():
+    a = Assembler()
+    a.feed(b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"f"}}]},'
+           b'"finish_reason":"tool_calls"}]}\n\n' + DONE)
+    msg = a.complete()["choices"][0]["message"]
+    assert msg["tool_calls"]
+
+
+def test_a_crlf_split_across_two_reads():
+    a = Assembler()
+    a.feed(b'data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}]}\r')
+    a.feed(b"\n\r")
+    a.feed(b"\ndata: [DONE]\r\n\r\n")
+    assert a.complete()["choices"][0]["message"]["content"] == "x"
