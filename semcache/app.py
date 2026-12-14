@@ -23,10 +23,9 @@ from . import admin
 from .auth import ApiKeys
 from .breaker import CircuitBreaker
 from .config import Settings, forwarded_headers
-from .embed import CachedEmbedder, EmbedError, OpenAIEmbedder
-from .guard import conflict
+from .embed import CachedEmbedder, OpenAIEmbedder
 from .guard import parse as parse_guard
-from .keys import bypass_reason, cache_key
+from .lookup import decide
 from .metrics import Metrics
 from .singleflight import SingleFlight
 from .sse import Assembler, DropUsage, replay
@@ -269,41 +268,12 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request"}}, 400)
         if not isinstance(body, dict):
             return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
-        reason = bypass_reason(body, s.max_temperature, request.headers)
-        if reason:
-            return await forward(body, reason, pass_on(request))
-        partition = caller if s.partition == "caller" else ""
-        if s.partition.startswith("header:"):
-            partition = request.headers.get(s.partition[len("header:"):].strip(), "").strip()
-            if not partition:   # no tenant named: sharing an answer could leak it, so do not cache
-                return await forward(body, "no-partition", pass_on(request))
-
-        key = cache_key(body, s.embed_model, partition)
-        start = time.perf_counter()
-        try:
-            entry = await store.get(key.exact)
-        except Exception:  # Redis down, timed out, or a corrupt entry: answer without the cache
-            m.store_errors.labels("get").inc()
-            return await forward(body, "store-error", pass_on(request))
-        if entry is not None:
-            return cached(entry, "exact", 1.0, body)
-        try:
-            vec = await embedder.embed(key.question)
-        except EmbedError:
-            return await forward(body, "embed-error", pass_on(request))
-        try:
-            found = await store.search(key.space, vec)
-        except Exception:
-            m.store_errors.labels("search").inc()
-            return await forward(body, "store-error", pass_on(request))
-        m.lookup.observe(time.perf_counter() - start)
-        if found is not None:
-            m.similarity.observe(found[1])
-            if found[1] >= s.threshold:
-                why = conflict(key.question, found[0].question, guards)
-                if why is None:
-                    return cached(found[0], "semantic", found[1], body)
-                m.guarded.labels(why).inc()
+        d = await decide(body, request.headers, caller, s=s, store=store, embedder=embedder, guards=guards, m=m)
+        if d.result == "bypass":
+            return await forward(body, d.reason, pass_on(request))
+        if d.entry is not None:
+            return cached(d.entry, d.result, d.similarity, body)
+        key, vec = d.key, d.vec
 
         if body.get("stream"):
             return await stream_miss(body, key, vec, pass_on(request))
