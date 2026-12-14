@@ -1,7 +1,7 @@
 """Settings, read from SEMCACHE_* environment variables."""
 import os
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 from .guard import parse as parse_guard
 
@@ -13,6 +13,10 @@ class Settings:
     fallback_model: str = ""                       # model name to send to the fallback; empty keeps the request's
     embed_url: str = "http://localhost:8001"       # serves POST /v1/embeddings
     embed_model: str = "BAAI/bge-small-en-v1.5"
+    # Bearer tokens semcache sends to each server it calls. Left out of repr() so they never reach a log.
+    upstream_api_key: str = field(default="", repr=False)
+    fallback_api_key: str = field(default="", repr=False)
+    embed_api_key: str = field(default="", repr=False)
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
     guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
     ttl_seconds: int = 3600

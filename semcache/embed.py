@@ -18,9 +18,11 @@ def unit(vec) -> np.ndarray:
 class OpenAIEmbedder:
     """Calls an OpenAI-compatible embeddings endpoint (vLLM --task embed, Ollama, text-embeddings-inference)."""
 
-    def __init__(self, base_url: str, model: str, timeout: float, client: httpx.AsyncClient | None = None):
+    def __init__(self, base_url: str, model: str, timeout: float, client: httpx.AsyncClient | None = None,
+                 api_key: str = ""):
         self.model = model
-        self.client = client or httpx.AsyncClient(base_url=base_url, timeout=timeout)
+        headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
+        self.client = client or httpx.AsyncClient(base_url=base_url, timeout=timeout, headers=headers)
 
     async def embed(self, text: str) -> np.ndarray:
         try:

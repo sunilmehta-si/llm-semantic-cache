@@ -50,11 +50,18 @@ def storable(reply: Reply) -> str | None:
     return None
 
 
+def bearer(key: str) -> dict:
+    return {"authorization": f"Bearer {key}"} if key else {}
+
+
 def build_upstream(s: Settings, metrics: Metrics) -> Upstream:
-    targets = [Target("primary", httpx.AsyncClient(base_url=s.upstream_url, timeout=s.upstream_timeout),
+    def client(url, key):
+        return httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key))
+
+    targets = [Target("primary", client(s.upstream_url, s.upstream_api_key),
                       CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds))]
     if s.fallback_url:
-        targets.append(Target("fallback", httpx.AsyncClient(base_url=s.fallback_url, timeout=s.upstream_timeout),
+        targets.append(Target("fallback", client(s.fallback_url, s.fallback_api_key),
                               CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds), s.fallback_model))
     return Upstream(targets, lambda name, outcome: metrics.upstream.labels(name, outcome).inc())
 
@@ -71,7 +78,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     s = settings or Settings.from_env()
     m = metrics or Metrics()
     guards = parse_guard(s.guard)
-    embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout)
+    embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout, api_key=s.embed_api_key)
     store = store or build_store(s)
     upstream = upstream or build_upstream(s, m)
     if upstream.on_result is None:

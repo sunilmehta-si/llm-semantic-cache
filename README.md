@@ -75,6 +75,9 @@ SEMCACHE_UPSTREAM_URL=http://localhost:8000 SEMCACHE_EMBED_URL=http://localhost:
 SEMCACHE_EMBED_MODEL=all-minilm semcache --host 0.0.0.0 --port 8080
 ```
 
+A server that wants a key gets one from `SEMCACHE_UPSTREAM_API_KEY`, `SEMCACHE_FALLBACK_API_KEY` or
+`SEMCACHE_EMBED_API_KEY`, sent as `Authorization: Bearer`; the keys are kept out of the settings' printed form.
+
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
 see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the store) and `/metrics`.
 

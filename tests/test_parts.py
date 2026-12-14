@@ -223,3 +223,31 @@ def test_no_setting_collides_with_a_kubernetes_service_variable():
     from semcache.config import _SERVICE_LINKS
     for f in fields(Settings):
         assert not _SERVICE_LINKS.match("SEMCACHE_" + f.name.upper()), f.name
+
+
+async def test_each_server_gets_its_own_bearer_token():
+    import httpx
+
+    from semcache.app import build_upstream
+    from semcache.embed import OpenAIEmbedder
+    from semcache.metrics import Metrics
+    s = Settings(upstream_url="http://model", fallback_url="http://small", upstream_api_key="sk-primary",
+                 fallback_api_key="sk-fallback")
+    up = build_upstream(s, Metrics())
+    assert [t.client.headers.get("authorization") for t in up.targets] == ["Bearer sk-primary", "Bearer sk-fallback"]
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"data": [{"embedding": [1.0, 0.0]}]})
+
+    e = OpenAIEmbedder("http://embed", "m", 1.0, api_key="sk-embed")
+    e.client._transport = httpx.MockTransport(handler)
+    await e.embed("q")
+    assert seen == ["Bearer sk-embed"]
+    assert "authorization" not in build_upstream(Settings(), Metrics()).targets[0].client.headers
+
+
+def test_keys_never_appear_in_the_settings_repr():
+    s = Settings(upstream_api_key="sk-secret-1", fallback_api_key="sk-secret-2", embed_api_key="sk-secret-3")
+    assert "sk-secret" not in repr(s)
