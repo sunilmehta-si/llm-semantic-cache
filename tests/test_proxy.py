@@ -531,3 +531,29 @@ async def test_a_short_question_is_never_matched_to_a_long_one(store_kind):
     h.embedder.set("Tell me about returns.", 0.0)
     await h.ask(long_q)
     assert (await h.ask("Tell me about returns.")).headers["x-semcache"] == "miss"
+
+
+def test_readme_metrics_table_documents_every_metric():
+    import re
+    from pathlib import Path
+
+    from semcache.metrics import Metrics
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("## Metrics", 1)[1].split("\n## ", 1)[0]
+    documented = set(re.findall(r"`(semcache_[a-z_]+)", section))
+    exported = {m.name + ("_total" if m.type == "counter" else "") for m in Metrics().registry.collect()}
+    assert documented == exported
+
+
+def test_every_not_stored_reason_is_documented():
+    import re
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    row = next(line for line in readme.splitlines() if "`semcache_not_stored_total{reason}`" in line)
+    code = "".join(p.read_text() for p in (Path(__file__).resolve().parents[1] / "semcache").glob("*.py"))
+    reasons = set(re.findall(r'not_stored\.labels\("([a-z-]+)"\)', code))
+    reasons |= set(re.findall(r'return "([a-z-]+)"\n', code.split("def storable", 1)[1].split("def build", 1)[0]))
+    reasons |= {"incomplete-stream"}
+    assert "bad-json" in reasons
+    for r in reasons:
+        assert f"`{r}`" in row, r

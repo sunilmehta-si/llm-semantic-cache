@@ -237,6 +237,8 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_bypass_total{reason}` | why requests skipped the cache |
 | `semcache_guard_refused_total{check}` | semantic hits the guard refused, by the check that refused them |
 | `semcache_best_similarity` | similarity of the closest stored question, hit or not: where to put the threshold |
+| `semcache_stored_total`, `semcache_not_stored_total{reason}` | answers written, and answers kept out and why (`status`, `bad-json`, `finish-reason`, `tool-calls`, `stream-broken`, `incomplete-stream`, `store-error`) |
+| `semcache_entries` | answers held (memory store; for Redis see `/admin/stats`) |
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
 | `semcache_upstream_requests_total{upstream,outcome}` | primary and fallback calls, errors, breaker skips |
