@@ -36,6 +36,21 @@ same question after a different conversation is a different question.
 Every response says what happened: `x-semcache: exact | semantic | miss | bypass`, plus `x-semcache-bypass`
 (the reason), `x-semcache-upstream` (`primary` or `fallback`) and `x-semcache-shared` (see below).
 
+## Who can use it
+
+A cache answers without the model, and without whatever checks keys in front of the model, so it needs its own
+key check. Set `SEMCACHE_API_KEYS_FILE` to a file of `name:key` lines:
+
+```
+# one line per client
+shop-a:sk-a-3f9c...
+shop-b:sk-b-81d2...
+```
+
+Then a chat request without `Authorization: Bearer` and one of those keys gets `401` (`invalid_api_key`) before
+the cache is looked at. Only SHA-256 digests of the keys are kept in memory. `/healthz`, `/readyz` and
+`/metrics` stay open for probes and scrapers. Without the file, anyone who can reach the proxy can use it.
+
 ## What keeps it safe under load
 
 - **Single-flight.** 50 identical requests that miss at the same time make **one** model call; the other 49 wait

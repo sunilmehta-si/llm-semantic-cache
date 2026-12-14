@@ -17,6 +17,7 @@ class Settings:
     upstream_api_key: str = field(default="", repr=False)
     fallback_api_key: str = field(default="", repr=False)
     embed_api_key: str = field(default="", repr=False)
+    api_keys_file: str = ""                        # name:key per line; when set, clients must send one of the keys
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
     guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
     ttl_seconds: int = 3600

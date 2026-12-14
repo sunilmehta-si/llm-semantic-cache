@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from .auth import ApiKeys
 from .breaker import CircuitBreaker
 from .config import Settings
 from .embed import EmbedError, OpenAIEmbedder
@@ -84,6 +85,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     if upstream.on_result is None:
         upstream.on_result = lambda name, outcome: m.upstream.labels(name, outcome).inc()
     flight = SingleFlight()
+    keys = ApiKeys(s.api_keys_file) if s.api_keys_file else None
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -138,8 +140,16 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                 return None
         return bytes(raw)
 
+    def unauthorized() -> Response:
+        return JSONResponse({"error": {"message": "missing or unknown API key", "type": "invalid_request_error",
+                                       "code": "invalid_api_key"}}, status_code=401,
+                            headers={"www-authenticate": "Bearer"})
+
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
+        if keys is not None and keys.caller(request.headers.get("authorization")) is None:
+            m.rejected.labels("unauthorized").inc()
+            return unauthorized()
         raw = await read_body(request)
         if raw is None:
             m.rejected.labels("too-large").inc()
