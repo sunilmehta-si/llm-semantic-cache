@@ -412,3 +412,37 @@ def test_forwarding_a_credential_is_refused():
     from semcache.config import Settings
     with pytest.raises(ValueError, match="must not pass on authorization"):
         Settings.from_env({"SEMCACHE_FORWARD_HEADERS": "x-request-id, Authorization"})
+
+
+async def test_a_question_asked_again_after_a_miss_is_embedded_once():
+    from tests.conftest import completion
+    h = Harness()
+    h.primary.doc = completion("It is 3", finish="length")        # never stored, so every repeat misses
+    for system in ("Shop A", "Shop B", "Shop A"):
+        assert (await h.ask(Q, system=system)).headers["x-semcache"] == "miss"
+    assert h.primary.calls == 3
+    assert h.embedder.calls == 1
+    assert h.metric("semcache_embed_cache_total", result="hit") == 2
+
+
+async def test_the_embedding_cache_keeps_the_most_recent_questions():
+    h = Harness(embed_cache_size=2, max_entries=1)
+    for q in ("a", "b", "a", "c", "b"):
+        await h.ask(q, system=q + "?")                            # a new scope each time: always a miss
+    assert h.embedder.calls == 4                                  # a, b, c, then b again (pushed out by c)
+
+
+async def test_the_embedding_cache_can_be_turned_off():
+    h = Harness(embed_cache_size=0)
+    for system in ("Shop A", "Shop B"):
+        await h.ask(Q, system=system)
+    assert h.embedder.calls == 2
+
+
+async def test_a_failed_embedding_is_not_remembered():
+    h = Harness()
+    h.embedder.fail = True
+    await h.ask(Q)
+    h.embedder.fail = False
+    await h.ask(Q, system="other")
+    assert h.embedder.calls == 2 and h.metric("semcache_embed_cache_total", result="hit") == 0

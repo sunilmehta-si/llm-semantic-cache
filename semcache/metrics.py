@@ -36,4 +36,7 @@ class Metrics:
         self.key_reloads = Counter("semcache_api_keys_reloads_total",
                                    "Re-reads of SEMCACHE_API_KEYS_FILE after it changed, by outcome (ok, error)",
                                    ["outcome"], registry=r)
+        self.embed_cache = Counter("semcache_embed_cache_total",
+                                   "Question vectors looked up in the embedding cache, by result (hit, miss)",
+                                   ["result"], registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

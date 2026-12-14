@@ -20,6 +20,7 @@ class Settings:
     api_keys_file: str = ""                        # name:key per line; when set, clients must send one of the keys
     partition: str = ""                            # whose answers may be shared: "" all callers, "caller" (the key's
                                                    # name), or "header:NAME" (the value of a request header)
+    embed_cache_size: int = 10_000                 # vectors of recent questions kept in memory; 0 turns it off
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
     guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
     ttl_seconds: int = 3600
@@ -64,6 +65,8 @@ class Settings:
                      "upstream_timeout", "embed_timeout"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
+        if self.embed_cache_size < 0:
+            raise ValueError(f"SEMCACHE_EMBED_CACHE_SIZE must be 0 or more, got {self.embed_cache_size}")
         if self.max_temperature < 0:
             raise ValueError(f"SEMCACHE_MAX_TEMPERATURE must be 0 or more, got {self.max_temperature}")
         if self.partition not in ("", "caller") and not (self.partition.startswith("header:")

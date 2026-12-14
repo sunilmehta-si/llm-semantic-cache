@@ -100,6 +100,9 @@ The partition is part of the scope, so a tenant's answer is never a hit, exact o
   be written is still returned. `/readyz` reports the store as down so the outage is visible.
 - **Bounded request bodies.** A body over `SEMCACHE_MAX_BODY_BYTES` (4 MiB) is refused with `413` before it is
   parsed; a declared length is checked before reading, a chunked body is read only up to the limit.
+- **One embedding per question.** The vectors of the last `SEMCACHE_EMBED_CACHE_SIZE` (10,000) questions are
+  kept, so a question that misses again (under another system prompt, for another tenant, after an answer that
+  could not be stored) is not sent to the embedding server again. A failed embedding is not remembered.
 - **No event-loop stalls.** In the memory store, searching a scope with more than 2,000 entries runs on a worker
   thread, so one big similarity search does not hold up every other request.
 
@@ -142,6 +145,7 @@ see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the 
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
 | `semcache_upstream_requests_total{upstream,outcome}` | primary and fallback calls, errors, breaker skips |
 | `semcache_breaker_open{upstream}` | 1 while a breaker is open |
+| `semcache_embed_cache_total{result}` | question vectors reused from memory (`hit`) or fetched from the embedding server |
 | `semcache_lookup_seconds` | embedding + search time per cacheable request |
 | `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them (`too-large`) |
 | `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |

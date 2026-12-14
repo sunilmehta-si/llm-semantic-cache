@@ -1,4 +1,6 @@
 """Turning a question into a unit-length vector, through any server that speaks POST /v1/embeddings."""
+from collections import OrderedDict
+
 import httpx
 import numpy as np
 
@@ -36,3 +38,37 @@ class OpenAIEmbedder:
 
     async def aclose(self):
         await self.client.aclose()
+
+
+class CachedEmbedder:
+    """Remembers the vectors of the last `size` questions, so the same text is embedded once.
+
+    An exact hit needs no vector, but the same question is embedded again whenever it misses: asked under another
+    system prompt or by another tenant, refused by the guard, or repeated after an answer that could not be stored
+    (cut off, an error). Vectors are read-only once stored, and keyed by the text as sent."""
+
+    def __init__(self, inner, size: int, on_result=None):
+        self.inner, self.size, self.on_result = inner, size, on_result
+        self.vectors: OrderedDict[str, np.ndarray] = OrderedDict()
+
+    def _report(self, result: str):
+        if self.on_result is not None:
+            self.on_result(result)
+
+    async def embed(self, text: str) -> np.ndarray:
+        v = self.vectors.get(text)
+        if v is not None:
+            self.vectors.move_to_end(text)
+            self._report("hit")
+            return v
+        v = await self.inner.embed(text)
+        v.setflags(write=False)
+        self.vectors[text] = v
+        while len(self.vectors) > self.size:
+            self.vectors.popitem(last=False)
+        self._report("miss")
+        return v
+
+    async def aclose(self):
+        if hasattr(self.inner, "aclose"):
+            await self.inner.aclose()

@@ -22,7 +22,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from .auth import ApiKeys
 from .breaker import CircuitBreaker
 from .config import Settings, forwarded_headers
-from .embed import EmbedError, OpenAIEmbedder
+from .embed import CachedEmbedder, EmbedError, OpenAIEmbedder
 from .guard import conflict
 from .guard import parse as parse_guard
 from .keys import bypass_reason, cache_key
@@ -88,6 +88,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     m = metrics or Metrics()
     guards = parse_guard(s.guard)
     embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout, api_key=s.embed_api_key)
+    if s.embed_cache_size:
+        embedder = CachedEmbedder(embedder, s.embed_cache_size, lambda result: m.embed_cache.labels(result).inc())
     store = store or build_store(s)
     upstream = upstream or build_upstream(s, m)
     if upstream.on_result is None:
