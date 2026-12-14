@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from .auth import ApiKeys
@@ -29,7 +29,7 @@ from .keys import bypass_reason, cache_key
 from .metrics import Metrics
 from .singleflight import SingleFlight
 from .store import MemoryStore, RedisStore
-from .upstream import NoUpstream, Reply, Target, Upstream
+from .upstream import NoUpstream, Reply, Stream, Target, Upstream
 
 
 def storable(reply: Reply) -> str | None:
@@ -121,10 +121,35 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         m.requests.labels("bypass").inc()
         m.bypass.labels(reason).inc()
         try:
-            reply = await upstream.chat(body, headers)
+            if body.get("stream"):
+                reply = await upstream.stream(body, headers)
+            else:
+                reply = await upstream.chat(body, headers)
         except NoUpstream as e:
             return unavailable(e)
+        if isinstance(reply, Stream):
+            return streamed(reply, "bypass", {"x-semcache-bypass": reason})
         return answer(reply, "bypass", {"x-semcache-bypass": reason})
+
+    def streamed(st: Stream, result: str, extra: dict | None = None, tee=None) -> Response:
+        """Pass a model's stream on as it arrives. tee, if given, sees every piece and is told at the end whether
+        the stream finished (it is given the exception otherwise)."""
+        async def body():
+            try:
+                async for data in st.chunks():
+                    if tee is not None:
+                        tee.feed(data)
+                    yield data
+            except Exception as e:
+                if tee is not None:
+                    await tee.close(e)
+                raise
+            if tee is not None:
+                await tee.close(None)
+
+        headers = {"x-semcache": result, "x-semcache-upstream": st.upstream, "cache-control": "no-cache",
+                   **(extra or {})}
+        return StreamingResponse(body(), media_type=st.content_type, headers=headers)
 
     def unavailable(e: Exception) -> Response:
         return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
