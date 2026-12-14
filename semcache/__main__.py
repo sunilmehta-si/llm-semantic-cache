@@ -60,8 +60,13 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     for name in unknown_variables():
         logging.getLogger("semcache").warning("%s is not a semcache setting and is ignored (a typo?)", name)
-    uvicorn.run(create_app(), host=a.host, port=a.port, log_level="info",
-                timeout_graceful_shutdown=a.graceful_timeout)
+    try:
+        app = create_app()
+    except (ValueError, OSError) as e:   # a bad setting or an unreadable keys file: one line, not a traceback
+        detail = f"{e.strerror}: {e.filename}" if isinstance(e, OSError) and e.filename else str(e)
+        print(f"semcache: {detail}", file=sys.stderr)
+        sys.exit(2)
+    uvicorn.run(app, host=a.host, port=a.port, log_level="info", timeout_graceful_shutdown=a.graceful_timeout)
 
 
 if __name__ == "__main__":

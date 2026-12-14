@@ -84,3 +84,20 @@ def test_readme_configuration_lists_every_setting_with_its_default():
             shown = f"`{v}`"
         want["SEMCACHE_" + f.name.upper()] = shown
     assert {k: v.strip() for k, v in rows.items()} == want
+
+
+def test_serve_stops_with_one_line_for_a_bad_setting_or_a_missing_keys_file(monkeypatch, capsys):
+    import pytest
+    import uvicorn
+
+    from semcache.__main__ import main
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: pytest.fail("must not start"))
+    for env, message in ((("SEMCACHE_TTL_SECONDS", "0"), "semcache: SEMCACHE_TTL_SECONDS must be above 0, got 0"),
+                         (("SEMCACHE_API_KEYS_FILE", "/nonexistent/keys"),
+                          "semcache: No such file or directory: /nonexistent/keys")):
+        monkeypatch.setenv(*env)
+        with pytest.raises(SystemExit) as stop:
+            main(["serve"])
+        assert stop.value.code == 2
+        assert capsys.readouterr().err.strip() == message
+        monkeypatch.delenv(env[0])
