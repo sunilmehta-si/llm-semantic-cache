@@ -1,0 +1,95 @@
+# promtool test rules deploy/alerts.test.yaml
+rule_files: [alerts.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # pod a: primary down for good, fallback fine. pod b: both down.
+      - series: 'semcache_breaker_open{namespace="ai",pod="a",upstream="primary"}'
+        values: '1x10'
+      - series: 'semcache_breaker_open{namespace="ai",pod="a",upstream="fallback"}'
+        values: '0x10'
+      - series: 'semcache_breaker_open{namespace="ai",pod="b",upstream="primary"}'
+        values: '1x10'
+      - series: 'semcache_breaker_open{namespace="ai",pod="b",upstream="fallback"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SemcacheEveryUpstreamDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: ai, pod: b}
+            exp_annotations:
+              summary: "semcache b: every model server's breaker is open"
+              description: "Misses are answered 503 with Retry-After; only cached answers are served. Check the model servers semcache_upstream_requests_total{outcome!=\"ok\"} names."
+      - eval_time: 5m
+        alertname: SemcacheUpstreamBreakerOpen
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ai, pod: a, upstream: primary}
+            exp_annotations:
+              summary: "semcache a: the primary model server's breaker is open"
+              description: "After repeated failures (connection errors, 429, 5xx) it is skipped; the fallback answers if one is set."
+          - exp_labels: {severity: warning, namespace: ai, pod: b, upstream: fallback}
+            exp_annotations:
+              summary: "semcache b: the fallback model server's breaker is open"
+              description: "After repeated failures (connection errors, 429, 5xx) it is skipped; the fallback answers if one is set."
+          - exp_labels: {severity: warning, namespace: ai, pod: b, upstream: primary}
+            exp_annotations:
+              summary: "semcache b: the primary model server's breaker is open"
+              description: "After repeated failures (connection errors, 429, 5xx) it is skipped; the fallback answers if one is set."
+
+  - interval: 1m
+    input_series:
+      # 20 embedding calls a minute; 5 of them fail on pod a (25%), none on pod b.
+      - series: 'semcache_embed_seconds_count{namespace="ai",pod="a"}'
+        values: '0+20x20'
+      - series: 'semcache_embed_errors_total{namespace="ai",pod="a",kind="timeout"}'
+        values: '0+5x20'
+      - series: 'semcache_embed_seconds_count{namespace="ai",pod="b"}'
+        values: '0+20x20'
+      - series: 'semcache_embed_errors_total{namespace="ai",pod="b",kind="timeout"}'
+        values: '0x20'
+      # pod a's Redis fails from minute 5.
+      - series: 'semcache_store_errors_total{namespace="ai",pod="a",op="get"}'
+        values: '0x5 1+3x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SemcacheEmbeddingFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SemcacheEmbeddingFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ai, pod: a}
+            exp_annotations:
+              summary: "semcache a: 25% of embedding calls fail"
+              description: "Requests whose embedding fails skip the cache (x-semcache-bypass: embed-error) and go to the model: no wrong answers, but the GPUs do the work the cache should. semcache_embed_errors_total{kind} says how."
+      - eval_time: 18m
+        alertname: SemcacheStoreFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ai, pod: a}
+            exp_annotations:
+              summary: "semcache a: the store (Redis) is failing"
+              description: "Requests are answered by the model without the cache (x-semcache-bypass: store-error), and answers are not being stored. /readyz reports the store as down."
+
+  - interval: 1m
+    input_series:
+      - series: 'semcache_api_keys_reloads_total{namespace="ai",pod="a",outcome="error"}'
+        values: '0 0 1 1 1'
+      - series: 'semcache_upstream_requests_total{namespace="ai",pod="a",upstream="primary",outcome="ok"}'
+        values: '0+100x30'
+      - series: 'semcache_upstream_requests_total{namespace="ai",pod="a",upstream="primary",outcome="stream-broken"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SemcacheApiKeysFileUnreadable
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ai, pod: a, outcome: error}
+            exp_annotations:
+              summary: "semcache a: the API keys file changed but could not be read"
+              description: "The keys loaded before are still in use, so a key just added does not work and a key just revoked still does. Run `semcache config` in the pod to see the error."
+      - eval_time: 25m
+        alertname: SemcacheStreamsBreaking
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ai, pod: a}
+            exp_annotations:
+              summary: "semcache a: 10% of streamed answers break mid-stream"
+              description: "Clients see answers cut off, and none of them is stored. Look at the model server or the network between."

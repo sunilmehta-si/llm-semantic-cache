@@ -1,0 +1,66 @@
+# Prometheus alerting rules for semcache. Load as a rules file, or wrap in a PrometheusRule for the Prometheus
+# Operator. Each alert says what the cache is doing about the fault, because a cache fails open: most faults
+# cost hit rate or latency, not answers, and the alert says which.
+groups:
+  - name: semcache
+    rules:
+      - alert: SemcacheEveryUpstreamDown
+        expr: min by (namespace, pod) (semcache_breaker_open) == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "semcache {{ $labels.pod }}: every model server's breaker is open"
+          description: >-
+            Misses are answered 503 with Retry-After; only cached answers are served. Check the model servers
+            semcache_upstream_requests_total{outcome!="ok"} names.
+
+      - alert: SemcacheUpstreamBreakerOpen
+        expr: max by (namespace, pod, upstream) (semcache_breaker_open) == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "semcache {{ $labels.pod }}: the {{ $labels.upstream }} model server's breaker is open"
+          description: >-
+            After repeated failures (connection errors, 429, 5xx) it is skipped; the fallback answers if one is set.
+
+      - alert: SemcacheEmbeddingFailing
+        expr: |
+          sum by (namespace, pod) (rate(semcache_embed_errors_total[5m]))
+            / sum by (namespace, pod) (rate(semcache_embed_seconds_count[5m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "semcache {{ $labels.pod }}: {{ $value | humanizePercentage }} of embedding calls fail"
+          description: >-
+            Requests whose embedding fails skip the cache (x-semcache-bypass: embed-error) and go to the model:
+            no wrong answers, but the GPUs do the work the cache should. semcache_embed_errors_total{kind} says how.
+
+      - alert: SemcacheStoreFailing
+        expr: sum by (namespace, pod) (rate(semcache_store_errors_total[5m])) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "semcache {{ $labels.pod }}: the store (Redis) is failing"
+          description: >-
+            Requests are answered by the model without the cache (x-semcache-bypass: store-error), and answers are
+            not being stored. /readyz reports the store as down.
+
+      - alert: SemcacheApiKeysFileUnreadable
+        expr: increase(semcache_api_keys_reloads_total{outcome="error"}[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "semcache {{ $labels.pod }}: the API keys file changed but could not be read"
+          description: >-
+            The keys loaded before are still in use, so a key just added does not work and a key just revoked still
+            does. Run `semcache config` in the pod to see the error.
+
+      - alert: SemcacheStreamsBreaking
+        expr: |
+          sum by (namespace, pod) (rate(semcache_upstream_requests_total{outcome="stream-broken"}[10m]))
+            / sum by (namespace, pod) (rate(semcache_upstream_requests_total{outcome="ok"}[10m])) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "semcache {{ $labels.pod }}: {{ $value | humanizePercentage }} of streamed answers break mid-stream"
+          description: >-
+            Clients see answers cut off, and none of them is stored. Look at the model server or the network between.

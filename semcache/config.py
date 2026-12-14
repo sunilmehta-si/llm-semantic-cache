@@ -1,6 +1,7 @@
 """Settings, read from SEMCACHE_* environment variables."""
 import os
-from dataclasses import dataclass, fields
+import re
+from dataclasses import dataclass, field, fields
 
 from .guard import parse as parse_guard
 
@@ -12,15 +13,32 @@ class Settings:
     fallback_model: str = ""                       # model name to send to the fallback; empty keeps the request's
     embed_url: str = "http://localhost:8001"       # serves POST /v1/embeddings
     embed_model: str = "BAAI/bge-small-en-v1.5"
+    # Bearer tokens semcache sends to each server it calls. Left out of repr() so they never reach a log.
+    upstream_api_key: str = field(default="", repr=False)
+    fallback_api_key: str = field(default="", repr=False)
+    embed_api_key: str = field(default="", repr=False)
+    admin_token: str = field(default="", repr=False)  # turns on /admin; sent as Authorization: Bearer
+    api_keys_file: str = ""                        # name:key per line; when set, clients must send one of the keys
+    partition: str = ""                            # whose answers may be shared: "" all callers, "caller" (the key's
+                                                   # name), or "header:NAME" (the value of a request header)
+    max_semantic_chars: int = 2000                 # longer questions are matched exactly only (see lookup.py)
+    embed_cache_size: int = 10_000                 # vectors of recent questions kept in memory; 0 turns it off
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
     guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
     ttl_seconds: int = 3600
     store: str = "memory"                          # memory or redis
     redis_url: str = "redis://localhost:6379/0"
+    redis_password: str = field(default="", repr=False)  # so the password need not sit in SEMCACHE_REDIS_URL
+    redis_timeout: float = 0.5                     # seconds per Redis call; past it the request skips the cache
     max_entries: int = 50_000                      # memory store only; the oldest entries go first
     max_temperature: float = 0.0                   # requests sampled hotter than this are not cached
     breaker_failures: int = 5
     breaker_reset_seconds: float = 30.0
+    forward_headers: str = "x-request-id,traceparent,tracestate"  # client headers passed on to the model
+    stream_usage: bool = True                      # ask the model for usage on streamed misses (and hide it from
+                                                   # clients that did not ask), so their saved tokens are counted
+    access_log: bool = False                       # one JSON line per chat request on the semcache.access logger
+    max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0
 
@@ -29,14 +47,79 @@ class Settings:
         env = os.environ if env is None else env
         values = {}
         for f in fields(cls):
-            raw = env.get("SEMCACHE_" + f.name.upper())
+            name = "SEMCACHE_" + f.name.upper()
+            raw = env.get(name)
             if raw is None:
                 continue
-            values[f.name] = type(f.default)(raw)
+            try:
+                values[f.name] = _parse(type(f.default), raw)
+            except ValueError:
+                raise ValueError(f"{name} must be {_KINDS[type(f.default)]}, got {raw!r}") from None
         s = cls(**values)
-        if not 0.0 < s.threshold <= 1.0:
-            raise ValueError(f"SEMCACHE_THRESHOLD must be in (0, 1], got {s.threshold}")
-        parse_guard(s.guard)
-        if s.store not in ("memory", "redis"):
-            raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {s.store!r}")
+        s.validate()
         return s
+
+    def validate(self):
+        """Refuse settings that would start a proxy that cannot work, naming the variable to fix."""
+        if not 0.0 < self.threshold <= 1.0:
+            raise ValueError(f"SEMCACHE_THRESHOLD must be in (0, 1], got {self.threshold}")
+        parse_guard(self.guard)
+        if self.store not in ("memory", "redis"):
+            raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {self.store!r}")
+        for name in ("ttl_seconds", "max_entries", "max_body_bytes", "max_semantic_chars", "breaker_failures",
+                     "breaker_reset_seconds", "upstream_timeout", "embed_timeout", "redis_timeout"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
+        if self.embed_cache_size < 0:
+            raise ValueError(f"SEMCACHE_EMBED_CACHE_SIZE must be 0 or more, got {self.embed_cache_size}")
+        if self.max_temperature < 0:
+            raise ValueError(f"SEMCACHE_MAX_TEMPERATURE must be 0 or more, got {self.max_temperature}")
+        if self.partition not in ("", "caller") and not (self.partition.startswith("header:")
+                                                          and self.partition[len("header:"):].strip()):
+            raise ValueError(f"SEMCACHE_PARTITION must be empty, caller or header:NAME, got {self.partition!r}")
+        if self.partition == "caller" and not self.api_keys_file:
+            raise ValueError("SEMCACHE_PARTITION=caller needs SEMCACHE_API_KEYS_FILE: the caller is the key's name")
+        secret = {"authorization", "cookie", "proxy-authorization", "x-api-key", "api-key"}
+        leaked = secret.intersection(forwarded_headers(self.forward_headers))
+        if leaked:
+            raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
+                             "called with semcache's own key (SEMCACHE_UPSTREAM_API_KEY)")
+        for name in ("upstream_url", "fallback_url", "embed_url"):
+            url = getattr(self, name)
+            if url and not url.startswith(("http://", "https://")):
+                raise ValueError(f"SEMCACHE_{name.upper()} must start with http:// or https://, got {url!r}")
+
+
+# Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called
+# "semcache" brings SEMCACHE_PORT, SEMCACHE_SERVICE_HOST, SEMCACHE_PORT_8080_TCP_ADDR and so on, and one called
+# "semcache-redis" brings SEMCACHE_REDIS_PORT, SEMCACHE_REDIS_SERVICE_HOST, ... They are not settings and not typos.
+# (deploy/semcache.yaml turns them off with enableServiceLinks: false; this is for pods that do not.)
+_SERVICE_LINKS = re.compile(
+    r"SEMCACHE_([A-Z0-9_]+_)?(SERVICE_HOST|SERVICE_PORT(_.*)?|PORT(_\d+_(TCP|UDP|SCTP)(_.*)?)?)$")
+
+
+def unknown_variables(env=None) -> list[str]:
+    """SEMCACHE_* variables that are not settings: most likely a typo (SEMCACHE_TRESHOLD) that would otherwise be
+    ignored without a word, leaving the default in force."""
+    env = os.environ if env is None else env
+    known = {"SEMCACHE_" + f.name.upper() for f in fields(Settings)}
+    return sorted(k for k in env if k.startswith("SEMCACHE_") and k not in known
+                  and not k.startswith("SEMCACHE_TEST_") and not _SERVICE_LINKS.match(k))
+
+
+def forwarded_headers(value: str) -> tuple[str, ...]:
+    return tuple(h.strip().lower() for h in value.split(",") if h.strip())
+
+
+_KINDS = {int: "a whole number", float: "a number", str: "text", bool: "true or false"}
+
+
+def _parse(kind, raw: str):
+    if kind is bool:
+        v = raw.strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off", ""):
+            return False
+        raise ValueError(raw)
+    return kind(raw.strip()) if kind is not str else raw

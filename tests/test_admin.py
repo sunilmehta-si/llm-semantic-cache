@@ -1,0 +1,195 @@
+from tests.conftest import Harness
+
+Q = "How long do I have to return an item?"
+ADMIN = {"authorization": "Bearer admin-secret"}
+
+
+async def test_the_admin_api_does_not_exist_without_a_token():
+    h = Harness()
+    assert (await h.http.get("/admin/stats", headers=ADMIN)).status_code == 404
+
+
+async def test_the_admin_api_needs_the_token():
+    h = Harness(admin_token="admin-secret")
+    for headers in ({}, {"authorization": "Bearer wrong"}, {"authorization": "admin-secret"}):
+        assert (await h.http.get("/admin/stats", headers=headers)).status_code == 401
+
+
+async def test_a_client_key_is_not_an_admin_token(tmp_path):
+    keys = tmp_path / "keys"
+    keys.write_text("shop-a:sk-aaa\n")
+    h = Harness(admin_token="admin-secret", api_keys_file=str(keys))
+    assert (await h.http.get("/admin/stats", headers={"authorization": "Bearer sk-aaa"})).status_code == 401
+
+
+async def test_stats(store_kind):
+    h = Harness(store_kind, admin_token="admin-secret", guard="numbers")
+    await h.ask(Q)
+    st = (await h.http.get("/admin/stats", headers=ADMIN)).json()
+    assert st["store"] == store_kind and st["entries"] == 1 and st["in_flight"] == 0
+    assert st["breakers"] == {"primary": "closed"}
+    assert st["api_keys"] is None and st["embed_cache"] == {"entries": 1, "size": 10_000}
+    assert st["settings"]["threshold"] == 0.95 and st["settings"]["guard"] == "numbers"
+    assert "admin-secret" not in str(st)
+
+
+async def fill(h):
+    for model in ("qwen3-8b", "llama-3.1-8b"):
+        for tenant in ("acme", "globex"):
+            await h.ask(Q, model=model, headers={"x-tenant": tenant})
+    assert await h.store.size() == 4
+
+
+async def test_remove_one_models_answers(store_kind):
+    h = Harness(store_kind, admin_token="admin-secret", partition="header:X-Tenant")
+    await fill(h)
+    r = await h.http.delete("/admin/cache", params={"model": "qwen3-8b"}, headers=ADMIN)
+    assert r.json() == {"removed": 2}
+    assert (await h.ask(Q, model="qwen3-8b", headers={"x-tenant": "acme"})).headers["x-semcache"] == "miss"
+    assert (await h.ask(Q, model="llama-3.1-8b", headers={"x-tenant": "acme"})).headers["x-semcache"] == "exact"
+
+
+async def test_remove_one_tenants_answers_including_from_semantic_search(store_kind):
+    h = Harness(store_kind, admin_token="admin-secret", partition="header:X-Tenant")
+    h.embedder.set(Q, 0.0)
+    h.embedder.set("What's the return window?", 5.0)
+    await fill(h)
+    r = await h.http.delete("/admin/cache", params={"partition": "acme"}, headers=ADMIN)
+    assert r.json() == {"removed": 2}
+    if store_kind == "redis":                         # the vectors went too, not just the answers
+        sets = [k async for k in h.store.r.scan_iter(match=f"{h.store.prefix}:v:*")]
+        assert sum([await h.store.r.execute_command("VCARD", k) for k in sets]) == 2
+    r = await h.ask("What's the return window?", model="qwen3-8b", headers={"x-tenant": "acme"})
+    assert r.headers["x-semcache"] == "miss"
+    r = await h.ask("What's the return window?", model="qwen3-8b", headers={"x-tenant": "globex"})
+    assert r.headers["x-semcache"] == "semantic"
+
+
+async def test_remove_everything_needs_all_true(store_kind):
+    h = Harness(store_kind, admin_token="admin-secret", partition="header:X-Tenant")
+    await fill(h)
+    assert (await h.http.delete("/admin/cache", headers=ADMIN)).status_code == 400
+    r = await h.http.delete("/admin/cache", params={"all": "true"}, headers=ADMIN)
+    assert r.json() == {"removed": 4}
+    assert await h.store.size() == 0
+    if store_kind == "redis":
+        assert [k async for k in h.store.r.scan_iter(match=f"{h.store.prefix}:*")] == []
+
+
+async def test_delete_needs_the_token():
+    h = Harness(admin_token="admin-secret")
+    assert (await h.http.delete("/admin/cache", params={"all": "true"})).status_code == 401
+
+
+def chat(question, **fields):
+    return {"model": "m", "temperature": 0, "messages": [{"role": "system", "content": "You are a support bot."},
+                                                         {"role": "user", "content": question}], **fields}
+
+
+async def test_lookup_explains_a_near_miss_without_calling_the_model():
+    h = Harness(admin_token="admin-secret")
+    h.embedder.set(Q, 0.0)
+    h.embedder.set("How long does shipping take?", 30.0)             # cosine 0.866
+    await h.ask(Q)
+    r = await h.http.post("/admin/lookup", json=chat("How long does shipping take?"), headers=ADMIN)
+    got = r.json()
+    assert got["result"] == "miss" and got["threshold"] == 0.95
+    assert got["closest"]["question"] == Q and got["closest"]["similarity"] == 0.866
+    assert h.primary.calls == 1
+    assert h.metric("semcache_requests_total", result="miss") == 1    # the dry run is not counted
+
+
+async def test_lookup_shows_hits_and_guard_refusals():
+    h = Harness(admin_token="admin-secret", guard="numbers")
+    h.embedder.set("Tax brackets for 2024", 0.0)
+    h.embedder.set("Tax brackets for 2025", 2.0)
+    await h.ask("Tax brackets for 2024")
+    exact = (await h.http.post("/admin/lookup", json=chat("tax brackets for 2024"), headers=ADMIN)).json()
+    assert exact["result"] == "exact" and exact["closest"]["similarity"] == 1.0
+    guarded = (await h.http.post("/admin/lookup", json=chat("Tax brackets for 2025"), headers=ADMIN)).json()
+    assert guarded["result"] == "miss" and guarded["refused_by"] == "numbers"
+    bypass = (await h.http.post("/admin/lookup", json=chat("x", temperature=0.9), headers=ADMIN)).json()
+    assert bypass == {"result": "bypass", "threshold": 0.95, "reason": "temperature"}
+
+
+async def test_lookup_in_a_tenants_partition():
+    h = Harness(admin_token="admin-secret", partition="header:X-Tenant")
+    await h.ask(Q, headers={"x-tenant": "acme"})
+    def look(p):
+        return h.http.post("/admin/lookup", json=chat(Q), params={"partition": p} if p else None, headers=ADMIN)
+    assert (await look("acme")).json()["result"] == "exact"
+    assert (await look("globex")).json()["result"] == "miss"
+    assert (await look("")).json()["reason"] == "no-partition"
+
+
+def test_readme_admin_table_matches_the_routes():
+    import re
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("## Admin API", 1)[1].split("\n## ", 1)[0]
+    documented = {(m, p) for m, p in re.findall(r"\| `(GET|POST|DELETE) (/admin/[a-z]+)", section)}
+    app = Harness(admin_token="t").app
+    routes = {(m, r.path) for r in app.routes if r.path.startswith("/admin") for m in r.methods}
+    assert documented == routes
+
+
+async def test_export_writes_every_answer_with_its_vector(store_kind):
+    import base64
+    import json
+
+    import numpy as np
+    h = Harness(store_kind, admin_token="admin-secret", partition="header:X-Tenant")
+    h.embedder.set(Q, 0.0)
+    await h.ask(Q, headers={"x-tenant": "acme"})
+    await h.ask("Where is my order?", headers={"x-tenant": "globex"}, model="qwen3-8b")
+    r = await h.http.get("/admin/export", headers=ADMIN)
+    assert r.headers["content-type"].startswith("application/x-ndjson")
+    rows = sorted((json.loads(line) for line in r.text.splitlines()), key=lambda x: x["question"])
+    assert [(x["question"], x["partition"], x["model"]) for x in rows] == [
+        (Q, "acme", "m"), ("Where is my order?", "globex", "qwen3-8b")]
+    vec = np.frombuffer(base64.b64decode(rows[0]["vector"]), dtype=np.float32)
+    assert vec.shape == (64,) and abs(vec[0] - 1.0) < 1e-6
+    assert rows[0]["response"]["choices"][0]["message"]["content"] == "It is 30 days."
+    assert (await h.http.get("/admin/export")).status_code == 401
+
+
+async def test_export_then_import_carries_answers_to_another_store(store_kind):
+    src = Harness("memory", admin_token="admin-secret")
+    src.embedder.set(Q, 0.0)
+    src.embedder.set("What's the return window?", 10.0)
+    await src.ask(Q)
+    await src.ask("Tell me about returns. " * 200)                  # long: stored without a vector
+    dump = (await src.http.get("/admin/export", headers=ADMIN)).content
+    dst = Harness(store_kind, admin_token="admin-secret")
+    dst.store.clock = src.store.clock                                # the same wall clock, as in production
+    dst.embedder.set("What's the return window?", 10.0)
+    r = await dst.http.post("/admin/import", content=dump + b"\nnot json\n", headers=ADMIN)
+    assert r.json() == {"imported": 2, "expired": 0, "bad": 1}
+    assert (await dst.ask(Q)).headers["x-semcache"] == "exact"
+    assert (await dst.ask("What's the return window?")).headers["x-semcache"] == "semantic"
+    assert (await dst.ask("Tell me about returns. " * 200)).headers["x-semcache"] == "exact"
+    assert dst.primary.calls == 0
+
+
+async def test_import_keeps_each_answers_age(store_kind):
+    import json
+    h = Harness(store_kind, admin_token="admin-secret", ttl_seconds=3600)
+    h.store.clock = h.clock
+    row = {"exact": "x" * 64, "space": "s", "question": "q", "response": {"choices": []}, "model": "m",
+           "partition": "", "vector": None}
+    lines = [json.dumps({**row, "exact": "a" * 64, "created": h.clock.t - 3000}),
+             json.dumps({**row, "exact": "b" * 64, "created": h.clock.t - 4000})]
+    r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
+    assert r.json() == {"imported": 1, "expired": 1, "bad": 0}
+    if store_kind == "redis":
+        assert 590 <= await h.store.r.ttl(h.store._ek("a" * 64)) <= 600
+    else:
+        h.clock.t += 601
+        assert await h.store.get("a" * 64) is None
+
+
+async def test_stats_count_the_client_keys_in_force(tmp_path):
+    keys = tmp_path / "keys"
+    keys.write_text("a:sk-1\nb:sk-2\nc:sk-3\n")
+    h = Harness(admin_token="admin-secret", api_keys_file=str(keys))
+    assert (await h.http.get("/admin/stats", headers=ADMIN)).json()["api_keys"] == 3

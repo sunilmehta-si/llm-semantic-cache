@@ -34,4 +34,42 @@ jobs:
         run: |
           pytest -q -rs 2>&1 | tee "$RUNNER_TEMP/pytest.txt"
           ! grep -q skipped "$RUNNER_TEMP/pytest.txt"
+      - name: Alerting rules, checked and unit-tested by promtool
+        env:
+          PROM_VERSION: 3.15.1
+          PROM_SHA256: 6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84
+        run: |
+          name="prometheus-${PROM_VERSION}.linux-amd64"
+          curl -sSfL -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/$name.tar.gz"
+          echo "${PROM_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/promtool"
+          "$RUNNER_TEMP/$name/promtool" check rules deploy/alerts.yaml
+          (cd deploy && "$RUNNER_TEMP/$name/promtool" test rules alerts.test.yaml)
+      - name: End to end over HTTP, two replicas sharing Redis
+        run: REDIS_URL=redis://localhost:6379/15 hack/e2e-local.sh
       - run: docker build -t llm-semantic-cache:ci .
+
+  kind:
+    # The shipped manifests on a real cluster: the image built here, Redis from deploy/redis.yaml, the stub model
+    # server as the hosts the ConfigMap names, and a key rotated in the Secret while the pods run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind
+        run: |
+          . hack/e2e-kind.env
+          curl -sSfL -o "$RUNNER_TEMP/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256_LINUX_AMD64}  $RUNNER_TEMP/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: hack/e2e-kind.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          k() { kubectl --context kind-semcache-e2e -n semcache-e2e "$@"; }
+          k get pods -o wide || true
+          k get events --sort-by=.lastTimestamp | tail -40 || true
+          for pod in $(k get pods -o name); do echo "=== $pod"; k logs "$pod" --tail=60 || true; done

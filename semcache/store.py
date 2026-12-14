@@ -16,10 +16,57 @@ from .keys import CacheKey
 
 @dataclass
 class Entry:
-    scope: str
+    scope: str      # the vector space the entry is searched in (scope + embedding model)
     question: str
     response: dict
     created: float
+    model: str = ""
+    partition: str = ""
+
+
+class _Rows:
+    """One scope's vectors as the rows of a matrix that grows by doubling, so storing an answer appends one row
+    instead of rebuilding the scope's matrix on the next search. With 10,000 answers in a scope that rebuild was
+    about half of every miss (p50 5.1 ms before, 2.7 ms after, bench/overhead.py). A removed answer's row is
+    zeroed and its key cleared; the matrix is compacted once half its rows are dead. A search on a worker thread
+    keeps the array it started with: a grow or a compaction makes a new one."""
+
+    def __init__(self, dim: int):
+        self.m = np.empty((16, dim), dtype=np.float32)
+        self.keys: list[str | None] = []
+        self.row: dict[str, int] = {}
+        self.dead = 0
+
+    def __len__(self):
+        return len(self.row)
+
+    def add(self, key: str, vec: np.ndarray):
+        n = len(self.keys)
+        if n == len(self.m):
+            bigger = np.empty((2 * n, self.m.shape[1]), dtype=np.float32)
+            bigger[:n] = self.m[:n]
+            self.m = bigger
+        self.m[n] = vec
+        self.keys.append(key)
+        self.row[key] = n
+
+    def remove(self, key: str):
+        i = self.row.pop(key, None)
+        if i is None:
+            return
+        self.m[i] = 0.0
+        self.keys[i] = None
+        self.dead += 1
+        if self.dead * 2 > len(self.keys):
+            live = [i for i, k in enumerate(self.keys) if k is not None]
+            m = np.empty((max(16, 2 * len(live)), self.m.shape[1]), dtype=np.float32)
+            m[:len(live)] = self.m[live]
+            self.m, self.keys, self.dead = m, [self.keys[i] for i in live], 0
+            self.row = {k: i for i, k in enumerate(self.keys)}
+
+    def view(self) -> tuple[np.ndarray, list[str | None]]:
+        n = len(self.keys)
+        return self.m[:n], self.keys[:n]
 
 
 class MemoryStore:
@@ -29,8 +76,7 @@ class MemoryStore:
         self.ttl, self.max_entries, self.clock = ttl, max_entries, clock
         self.entries: OrderedDict[str, Entry] = OrderedDict()
         self.vectors: dict[str, np.ndarray] = {}
-        self.scopes: dict[str, list[str]] = {}
-        self._matrix: dict[str, np.ndarray] = {}
+        self.scopes: dict[str, _Rows] = {}
 
     def _live(self, e: Entry | None) -> bool:
         return e is not None and self.clock() - e.created < self.ttl
@@ -38,10 +84,10 @@ class MemoryStore:
     def _drop(self, exact: str):
         e = self.entries.pop(exact, None)
         self.vectors.pop(exact, None)
-        if e is not None:
-            self.scopes[e.scope].remove(exact)
-            self._matrix.pop(e.scope, None)
-            if not self.scopes[e.scope]:
+        rows = self.scopes.get(e.scope) if e is not None else None
+        if rows is not None:
+            rows.remove(exact)
+            if not len(rows):
                 del self.scopes[e.scope]
 
     async def get(self, exact: str) -> Entry | None:
@@ -52,34 +98,54 @@ class MemoryStore:
         return e
 
     async def search(self, scope: str, vec: np.ndarray) -> tuple[Entry, float] | None:
-        keys = self.scopes.get(scope)
-        if not keys:
+        rows = self.scopes.get(scope)
+        if rows is None or not len(rows):
             return None
-        keys = list(keys)  # a put while the worker thread runs must not shift the rows under it
-        m = self._matrix.get(scope)
-        if m is None:
-            m = self._matrix[scope] = np.stack([self.vectors[k] for k in keys])
+        m, keys = rows.view()   # a put while the worker thread runs appends past these rows, never under them
         # A big scope is a matrix-vector product over every entry: CPU work that would stall every other request
         # on the event loop, so past a few thousand rows it runs on a worker thread.
         sims = await asyncio.to_thread(np.dot, m, vec) if len(keys) > 2000 else m @ vec
         for i in np.argsort(-sims):
+            if keys[i] is None:
+                continue
             e = self.entries.get(keys[i])
             if self._live(e):
                 return e, float(sims[i])
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):
+        """Store an answer. Without a vector (a question too long to embed safely) it can only be an exact hit.
+        created, for an imported answer, keeps its age, so it expires when it would have."""
         if key.exact in self.entries:
             self._drop(key.exact)
-        self.entries[key.exact] = Entry(key.scope, key.question, response, self.clock())
-        self.vectors[key.exact] = vec.astype(np.float32)
-        self.scopes.setdefault(key.scope, []).append(key.exact)
-        self._matrix.pop(key.scope, None)
+        created = self.clock() if created is None else created
+        self.entries[key.exact] = Entry(key.space, key.question, response, created, key.model, key.partition)
+        if vec is not None:
+            v = vec.astype(np.float32)
+            self.vectors[key.exact] = v
+            rows = self.scopes.get(key.space)
+            if rows is None:
+                rows = self.scopes[key.space] = _Rows(len(v))
+            rows.add(key.exact, v)
         while len(self.entries) > self.max_entries:
             self._drop(next(iter(self.entries)))
 
     async def size(self) -> int:
         return len(self.entries)
+
+    async def items(self):
+        """Every live answer as (exact key, entry, vector or None), oldest first."""
+        for k, e in list(self.entries.items()):
+            if self._live(e):
+                yield k, e, self.vectors.get(k)
+
+    async def delete(self, model: str | None = None, partition: str | None = None) -> int:
+        """Remove the answers for a model, a partition, both, or (neither given) every answer. Returns how many."""
+        doomed = [k for k, e in self.entries.items()
+                  if (model is None or e.model == model) and (partition is None or e.partition == partition)]
+        for k in doomed:
+            self._drop(k)
+        return len(doomed)
 
     async def ping(self):
         pass
@@ -96,8 +162,8 @@ class RedisStore:
     (NOQUANT) so the similarity compared against the threshold is the exact cosine.
     """
 
-    def __init__(self, client, ttl: int, prefix: str = "semcache"):
-        self.r, self.ttl, self.prefix = client, int(ttl), prefix
+    def __init__(self, client, ttl: int, prefix: str = "semcache", clock=time.time):
+        self.r, self.ttl, self.prefix, self.clock = client, int(ttl), prefix, clock
 
     def _ek(self, exact: str) -> str:
         return f"{self.prefix}:e:{exact}"
@@ -110,7 +176,8 @@ class RedisStore:
         if raw is None:
             return None
         d = json.loads(raw)
-        return Entry(d["scope"], d["question"], d["response"], d["created"])
+        return Entry(d["scope"], d["question"], d["response"], d["created"], d.get("model", ""),
+                     d.get("partition", ""))   # entries written before 0.3.0 have neither
 
     async def get(self, exact: str) -> Entry | None:
         return self._entry(await self.r.get(self._ek(exact)))
@@ -135,14 +202,83 @@ class RedisStore:
             return e, 2.0 * float(score) - 1.0  # VSIM scores are (1 + cosine) / 2
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
-        doc = json.dumps({"scope": key.scope, "question": key.question, "response": response, "created": time.time()})
-        vk = self._vk(key.scope)
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):
+        now = self.clock()
+        created = now if created is None else created
+        ttl = max(1, int(self.ttl - (now - created)))   # an imported answer keeps the time it had left
+        doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": created,
+                          "model": key.model, "partition": key.partition})
+        vk = self._vk(key.space)
         async with self.r.pipeline(transaction=True) as p:
-            p.set(self._ek(key.exact), doc, ex=self.ttl)
-            p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
-            p.expire(vk, self.ttl)
+            p.set(self._ek(key.exact), doc, ex=ttl)
+            if vec is not None:
+                p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
+                p.expire(vk, self.ttl)
             await p.execute()
+
+    async def delete(self, model: str | None = None, partition: str | None = None) -> int:
+        """Remove the answers for a model, a partition, both, or (neither given) every answer. Returns how many.
+
+        Every answer is read to check it, a batch of keys at a time, so this is an operator's tool, not something
+        to call per request. A removed answer's vector goes from its scope's set too."""
+        removed = 0
+        batch = []
+        async for k in self.r.scan_iter(match=f"{self.prefix}:e:*", count=500):
+            batch.append(k)
+            if len(batch) >= 500:
+                removed += await self._delete_batch(batch, model, partition)
+                batch = []
+        if batch:
+            removed += await self._delete_batch(batch, model, partition)
+        if model is None and partition is None:
+            async for k in self.r.scan_iter(match=f"{self.prefix}:v:*", count=500):
+                await self.r.unlink(k)
+        return removed
+
+    async def _delete_batch(self, keys, model, partition) -> int:
+        docs = await self.r.mget(keys)
+        n = 0
+        async with self.r.pipeline(transaction=False) as p:
+            for k, raw in zip(keys, docs, strict=True):
+                if raw is None:
+                    continue
+                e = self._entry(raw)
+                if (model is not None and e.model != model) or (partition is not None and e.partition != partition):
+                    continue
+                k = k.decode() if isinstance(k, bytes) else k
+                p.unlink(k)
+                p.execute_command("VREM", self._vk(e.scope), k[len(self.prefix) + 3:])
+                n += 1
+            if n:
+                await p.execute(raise_on_error=False)
+        return n
+
+    async def items(self):
+        """Every live answer as (exact key, entry, vector or None), read a batch of keys at a time."""
+        batch = []
+        async for k in self.r.scan_iter(match=f"{self.prefix}:e:*", count=500):
+            batch.append(k)
+            if len(batch) >= 500:
+                async for item in self._items(batch):
+                    yield item
+                batch = []
+        async for item in self._items(batch):
+            yield item
+
+    async def _items(self, keys):
+        if not keys:
+            return
+        for k, raw in zip(keys, await self.r.mget(keys), strict=True):
+            if raw is None:
+                continue
+            e = self._entry(raw)
+            exact = (k.decode() if isinstance(k, bytes) else k)[len(self.prefix) + 3:]
+            try:
+                emb = await self.r.execute_command("VEMB", self._vk(e.scope), exact)
+            except Exception:  # the set expired or never held it: the answer can only be an exact hit
+                emb = None
+            vec = np.asarray([float(x) for x in emb], dtype=np.float32) if emb else None
+            yield exact, e, vec
 
     async def size(self) -> int:
         n = 0

@@ -87,6 +87,25 @@ def test_settings_from_env():
         Settings.from_env({"SEMCACHE_STORE": "memcached"})
 
 
+@pytest.mark.parametrize("env,message", [
+    ({"SEMCACHE_TTL_SECONDS": "1h"}, "SEMCACHE_TTL_SECONDS must be a whole number, got '1h'"),
+    ({"SEMCACHE_TTL_SECONDS": "0"}, "SEMCACHE_TTL_SECONDS must be above 0"),
+    ({"SEMCACHE_MAX_ENTRIES": "-1"}, "SEMCACHE_MAX_ENTRIES must be above 0"),
+    ({"SEMCACHE_BREAKER_FAILURES": "0"}, "SEMCACHE_BREAKER_FAILURES must be above 0"),
+    ({"SEMCACHE_EMBED_TIMEOUT": "0"}, "SEMCACHE_EMBED_TIMEOUT must be above 0"),
+    ({"SEMCACHE_MAX_TEMPERATURE": "-0.1"}, "SEMCACHE_MAX_TEMPERATURE must be 0 or more"),
+    ({"SEMCACHE_UPSTREAM_URL": "localhost:8000"}, "SEMCACHE_UPSTREAM_URL must start with http:// or https://"),
+    ({"SEMCACHE_THRESHOLD": "high"}, "SEMCACHE_THRESHOLD must be a number, got 'high'"),
+])
+def test_bad_settings_name_the_variable_to_fix(env, message):
+    with pytest.raises(ValueError, match=message.replace("(", r"\(").replace("+", r"\+")):
+        Settings.from_env(env)
+
+
+def test_settings_tolerate_surrounding_spaces():
+    assert Settings.from_env({"SEMCACHE_TTL_SECONDS": " 60 "}).ttl_seconds == 60
+
+
 async def test_search_returns_the_closest_live_entry(store_kind):
     store = make_store(store_kind)
     k1, k2 = cache_key(body("a")), cache_key(body("b"))
@@ -123,3 +142,214 @@ async def test_a_redis_scope_set_expires_with_its_answers():
     await store.put(k, unit([1.0, 0.0]), {"answer": "a"})
     assert 0 < await store.r.ttl(store._vk(k.scope)) <= 120
     assert 0 < await store.r.ttl(store._ek(k.exact)) <= 120
+
+
+def test_the_embedding_model_names_the_vector_space_but_not_the_exact_key():
+    a, b = cache_key(body("Q"), "all-minilm"), cache_key(body("Q"), "nomic-embed-text")
+    assert a.exact == b.exact and a.scope == b.scope
+    assert a.space != b.space
+
+
+async def test_switching_embedding_model_does_not_mix_vector_lengths(store_kind):
+    """Before the space carried the model, a 768-dimension question searched a set of 384-dimension vectors: Redis
+    refused the VSIM and the memory store could not stack the matrix."""
+    store = make_store(store_kind)
+    small, big = cache_key(body("Q"), "all-minilm"), cache_key(body("Q2"), "nomic-embed-text")
+    await store.put(small, unit(np.ones(384)), {"choices": []})
+    assert await store.search(big.space, unit(np.ones(768))) is None
+    await store.put(big, unit(np.ones(768)), {"choices": []})
+    entry, score = await store.search(big.space, unit(np.ones(768)))
+    assert entry.question == "Q2" and score == pytest.approx(1.0, abs=1e-4)
+    assert await store.get(small.exact) is not None     # exact answers survive the switch
+
+
+@pytest.mark.parametrize("field,value", [
+    ("chat_template_kwargs", {"enable_thinking": False}),   # vLLM: Qwen3 answers without its reasoning
+    ("top_k", 1), ("min_p", 0.1), ("repetition_penalty", 1.2), ("structured_outputs", {"choice": ["yes", "no"]}),
+    ("reasoning_effort", "low"), ("logprobs", True), ("seed", 7),
+])
+def test_any_field_not_known_to_be_harmless_is_part_of_the_scope(field, value):
+    base = body("Q", temperature=0.5)
+    assert cache_key(base).scope != cache_key({**base, field: value}).scope
+
+
+@pytest.mark.parametrize("field,value", [
+    ("user", "alice"), ("metadata", {"trace": "1"}), ("stream_options", {"include_usage": True}), ("n", 1),
+    ("service_tier", "auto"), ("prompt_cache_key", "k"), ("store", False),
+])
+def test_fields_that_do_not_change_the_answer_stay_out_of_the_scope(field, value):
+    assert cache_key(body("Q")).scope == cache_key(body("Q", **{field: value})).scope
+
+
+def test_the_seed_does_not_matter_when_decoding_is_greedy():
+    assert cache_key(body("Q", seed=1)).scope == cache_key(body("Q", seed=2)).scope
+    assert cache_key(body("Q", temperature=0.5, seed=1)).scope != cache_key(body("Q", temperature=0.5, seed=2)).scope
+
+
+def test_readme_lists_the_fields_left_out_of_the_scope():
+    from pathlib import Path
+
+    from semcache.keys import IGNORED_FIELDS
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("**Scope** is", 1)[1].split("\n\n", 1)[0]
+    for f in ("user", "metadata", "stream_options", "service_tier", "store", "prompt_cache_key"):
+        assert f in IGNORED_FIELDS and f"`{f}`" in section
+    assert "`n: 1`" in section and "`seed` when\n`temperature` is 0" in section
+    for f in ("top_k", "chat_template_kwargs", "reasoning_effort"):
+        assert f not in IGNORED_FIELDS and f"`{f}`" in section
+
+
+def test_text_of_content():
+    from semcache.keys import text_of
+    assert text_of("hi") == "hi"
+    assert text_of([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "a\nb"
+    assert text_of([{"type": "text", "text": "a"}, {"type": "input_audio", "input_audio": {}}]) is None
+    assert text_of([]) is None and text_of(None) is None and text_of([{"type": "text"}]) is None
+
+
+def test_a_misspelt_setting_is_reported_but_kubernetes_service_variables_are_not():
+    from semcache.config import unknown_variables
+    env = {"SEMCACHE_TRESHOLD": "0.9", "SEMCACHE_THRESHOLD": "0.9", "SEMCACHE_TEST_REDIS_URL": "redis://x",
+           "SEMCACHE_PORT": "tcp://10.0.0.1:8080", "SEMCACHE_SERVICE_HOST": "10.0.0.1",
+           "SEMCACHE_SERVICE_PORT": "8080", "SEMCACHE_SERVICE_PORT_HTTP": "8080",
+           "SEMCACHE_PORT_8080_TCP": "tcp://10.0.0.1:8080", "SEMCACHE_PORT_8080_TCP_ADDR": "10.0.0.1",
+           "SEMCACHE_PORT_8080_TCP_PORT": "8080", "SEMCACHE_PORT_8080_TCP_PROTO": "tcp", "OTHER": "x",
+           # a Service named semcache-redis, as deploy/redis.yaml makes (found by the kind test)
+           "SEMCACHE_REDIS_PORT": "tcp://10.0.0.2:6379", "SEMCACHE_REDIS_SERVICE_HOST": "10.0.0.2",
+           "SEMCACHE_REDIS_SERVICE_PORT_REDIS": "6379", "SEMCACHE_REDIS_PORT_6379_TCP_ADDR": "10.0.0.2",
+           "SEMCACHE_REDIS_TIMEOUT_TYPO": "1"}
+    assert unknown_variables(env) == ["SEMCACHE_REDIS_TIMEOUT_TYPO", "SEMCACHE_TRESHOLD"]
+
+
+def test_no_setting_collides_with_a_kubernetes_service_variable():
+    from dataclasses import fields
+
+    from semcache.config import _SERVICE_LINKS
+    for f in fields(Settings):
+        assert not _SERVICE_LINKS.match("SEMCACHE_" + f.name.upper()), f.name
+
+
+async def test_each_server_gets_its_own_bearer_token():
+    import httpx
+
+    from semcache.app import build_upstream
+    from semcache.embed import OpenAIEmbedder
+    from semcache.metrics import Metrics
+    s = Settings(upstream_url="http://model", fallback_url="http://small", upstream_api_key="sk-primary",
+                 fallback_api_key="sk-fallback")
+    up = build_upstream(s, Metrics())
+    assert [t.client.headers.get("authorization") for t in up.targets] == ["Bearer sk-primary", "Bearer sk-fallback"]
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"data": [{"embedding": [1.0, 0.0]}]})
+
+    e = OpenAIEmbedder("http://embed", "m", 1.0, api_key="sk-embed")
+    e.client._transport = httpx.MockTransport(handler)
+    await e.embed("q")
+    assert seen == ["Bearer sk-embed"]
+    assert "authorization" not in build_upstream(Settings(), Metrics()).targets[0].client.headers
+
+
+def test_keys_never_appear_in_the_settings_repr():
+    s = Settings(upstream_api_key="sk-secret-1", fallback_api_key="sk-secret-2", embed_api_key="sk-secret-3")
+    assert "sk-secret" not in repr(s)
+
+
+@pytest.mark.parametrize("respond,outcome", [
+    (lambda req: __import__("httpx").Response(200, json={"data": [{"embedding": [1.0, 0.0]}]}), "ok"),
+    (lambda req: __import__("httpx").Response(503, text="busy"), "status-503"),
+    (lambda req: __import__("httpx").Response(200, json={"data": []}), "bad-response"),
+    (lambda req: __import__("httpx").Response(200, json={"data": [{"embedding": [0.0, 0.0]}]}), "bad-response"),
+    ("timeout", "timeout"),
+    ("connect", "connect"),
+])
+async def test_each_embedding_call_reports_its_time_and_outcome(respond, outcome):
+    import httpx
+
+    from semcache.embed import OpenAIEmbedder
+
+    def handler(request):
+        if respond == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if respond == "connect":
+            raise httpx.ConnectError("refused", request=request)
+        return respond(request)
+
+    seen = []
+    e = OpenAIEmbedder("http://embed", "m", 1.0, on_call=lambda sec, out: seen.append((sec >= 0, out)))
+    e.client._transport = httpx.MockTransport(handler)
+    if outcome == "ok":
+        await e.embed("q")
+    else:
+        with pytest.raises(EmbedError):
+            await e.embed("q")
+    assert seen == [(True, outcome)]
+
+
+async def test_an_entry_records_its_model_and_partition(store_kind):
+    store = make_store(store_kind)
+    k = cache_key(body("Q", model="qwen3-8b"), "e", partition="shop-a")
+    await store.put(k, unit([1.0, 0.0]), {"choices": []})
+    e = await store.get(k.exact)
+    assert (e.model, e.partition) == ("qwen3-8b", "shop-a")
+
+
+async def test_a_redis_entry_written_before_models_were_recorded_still_reads():
+    import json
+    store = make_store("redis")
+    old = {"scope": "s", "question": "q", "response": {"choices": []}, "created": 1.0}
+    await store.r.set(store._ek("x"), json.dumps(old))
+    e = await store.get("x")
+    assert e.question == "q" and (e.model, e.partition) == ("", "")
+
+
+async def test_the_redis_password_can_come_from_its_own_variable():
+    from semcache.app import build_store
+    s = Settings.from_env({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": "redis://redis:6379/0",
+                           "SEMCACHE_REDIS_PASSWORD": "hunter2"})
+    store = build_store(s)
+    assert store.r.connection_pool.connection_kwargs["password"] == "hunter2"
+    assert "hunter2" not in repr(s)
+    assert "password" not in build_store(Settings(store="redis")).r.connection_pool.connection_kwargs
+
+
+
+async def test_the_memory_store_finds_the_same_answers_as_brute_force_through_adds_and_removals():
+    """Random puts, overwrites and evictions in a few scopes; after each step the search must agree with a scan of
+    every live entry. Exercises the growing matrix, its dead rows and its compaction."""
+    from semcache.keys import CacheKey
+    from semcache.store import MemoryStore
+    rng = np.random.default_rng(7)
+    store = MemoryStore(ttl=10**9, max_entries=150, clock=Clock())
+    for _ in range(600):
+        scope = f"s{rng.integers(3)}"
+        q = f"q{rng.integers(250)}"
+        key = CacheKey(scope=scope, exact=f"{scope}/{q}", question=q)
+        await store.put(key, unit(rng.standard_normal(8)), {"q": q})
+        probe = unit(rng.standard_normal(8))
+        found = await store.search(scope, probe)
+        live = [(k, float(store.vectors[k] @ probe)) for k, e in store.entries.items() if e.scope == scope]
+        best = max(live, key=lambda kv: kv[1])
+        assert found[0].question == store.entries[best[0]].question and found[1] == pytest.approx(best[1], abs=1e-5)
+    for rows in store.scopes.values():
+        assert len(rows) == sum(1 for k in rows.keys if k is not None)
+        assert rows.dead * 2 <= len(rows.keys)
+
+
+def test_rows_grow_and_compact():
+    from semcache.store import _Rows
+    r = _Rows(2)
+    for i in range(40):
+        r.add(f"k{i}", np.array([1.0, float(i)], dtype=np.float32))
+    assert len(r.m) == 64 and len(r) == 40
+    for i in range(20):
+        r.remove(f"k{i}")
+    assert r.dead == 20 and len(r.keys) == 40          # half dead: not yet compacted
+    r.remove("k20")
+    assert r.dead == 0 and r.keys == [f"k{i}" for i in range(21, 40)]
+    m, keys = r.view()
+    assert m[0, 1] == 21.0 and keys[0] == "k21"
+    r.remove("missing")                                  # not there: nothing happens
+    assert len(r) == 19

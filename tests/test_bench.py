@@ -46,3 +46,21 @@ def test_main_writes_results(tmp_path, monkeypatch, capsys):
     row = next(r for r in res["rows"] if r["threshold"] == 0.95)
     assert row["hit_rate"] == 1.0 and row["false_hit_rate"] == 1.0   # word order fooled this "model"
     assert "| 0.95 | 100.0% | 100.0% | 50.0% |" in capsys.readouterr().out
+
+
+def test_overhead_questions_are_far_apart_and_hits_share_their_words():
+    import importlib.util
+    from pathlib import Path
+
+    import numpy as np
+
+    from bench.overhead import BASE_Q, new_question
+    spec = importlib.util.spec_from_file_location("stub", Path(__file__).resolve().parents[1] / "hack/stub_server.py")
+    stub = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stub)
+    vecs = np.array([stub.embedding(new_question(i)) for i in range(1200)])
+    sims = vecs @ vecs.T
+    np.fill_diagonal(sims, 0)
+    assert sims.max() < 0.95                                  # every "miss" question is a miss
+    base = np.array(stub.embedding(BASE_Q + "?"))
+    assert base @ np.array(stub.embedding(BASE_Q + "!!!")) > 0.9999

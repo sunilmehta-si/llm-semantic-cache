@@ -1,0 +1,109 @@
+# semcache in front of a model server, two replicas sharing one Redis 8 (deploy/redis.yaml for a trial; use your
+# own Redis in production). Before applying, create the secret it reads:
+#
+#   kubectl create secret generic semcache \
+#     --from-literal=admin-token="$(openssl rand -hex 32)" --from-file=api-keys=./api-keys
+#
+# where ./api-keys holds name:key lines (see README, "Who can use it"). Then point clients at
+# http://semcache:8080/v1 and edit the ConfigMap for your model and embedding servers.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: semcache
+  labels: {app.kubernetes.io/name: semcache}
+data:
+  SEMCACHE_UPSTREAM_URL: http://vllm:8000
+  SEMCACHE_EMBED_URL: http://embeddings:8000
+  SEMCACHE_EMBED_MODEL: BAAI/bge-small-en-v1.5
+  SEMCACHE_STORE: redis
+  SEMCACHE_REDIS_URL: redis://semcache-redis:6379/0
+  SEMCACHE_THRESHOLD: "0.95"
+  SEMCACHE_GUARD: numbers,negation
+  SEMCACHE_PARTITION: caller
+  SEMCACHE_API_KEYS_FILE: /etc/semcache/api-keys
+  SEMCACHE_ACCESS_LOG: "true"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: semcache
+  labels: {app.kubernetes.io/name: semcache}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: semcache}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: semcache}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # On shutdown: 5 s for the endpoint to leave every load balancer (preStop), then up to 25 s for requests in
+      # flight, long streams included, to finish (--graceful-timeout), inside the 35 s Kubernetes allows.
+      terminationGracePeriodSeconds: 35    # no host and port variables named after the namespace's Services
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: semcache
+          image: ghcr.io/sunilmehta-si/llm-semantic-cache:v0.3.0
+          args: [semcache, serve, --host, 0.0.0.0, --port, "8080", --graceful-timeout, "25"]
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
+          ports:
+            - {name: http, containerPort: 8080}
+          envFrom:
+            - configMapRef: {name: semcache}
+          env:
+            - name: SEMCACHE_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: {name: semcache, key: admin-token}
+            - name: SEMCACHE_REDIS_PASSWORD     # for a Redis with a password; the trial Redis has none
+              valueFrom:
+                secretKeyRef: {name: semcache, key: redis-password, optional: true}
+          volumeMounts:
+            # The whole secret is mounted as a directory (no subPath), so a rotated key file reaches the pod and
+            # semcache re-reads it without a restart.
+            - {name: keys, mountPath: /etc/semcache, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: keys
+          secret:
+            secretName: semcache
+            items:
+              - {key: api-keys, path: api-keys}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: semcache
+  labels: {app.kubernetes.io/name: semcache}
+spec:
+  selector: {app.kubernetes.io/name: semcache}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: semcache
+  labels: {app.kubernetes.io/name: semcache}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: semcache}

@@ -28,6 +28,26 @@ class NoUpstream(Exception):
     pass
 
 
+@dataclass
+class Stream:
+    """An upstream's 200 streaming response, open. The caller reads it with chunks() and must close it."""
+    upstream: str
+    response: httpx.Response
+    content_type: str
+    on_error: object = None
+
+    async def chunks(self):
+        try:
+            async for data in self.response.aiter_raw():
+                yield data
+        except httpx.HTTPError:
+            if self.on_error is not None:
+                self.on_error()
+            raise
+        finally:
+            await self.response.aclose()
+
+
 class Target:
     def __init__(self, name: str, client: httpx.AsyncClient, breaker: CircuitBreaker, model: str = ""):
         self.name, self.client, self.breaker, self.model = name, client, breaker, model
@@ -42,7 +62,7 @@ class Upstream:
         if self.on_result is not None:
             self.on_result(name, outcome)
 
-    async def chat(self, body: dict) -> Reply:
+    async def chat(self, body: dict, headers: dict | None = None) -> Reply:
         last: Reply | None = None
         for t in self.targets:
             if not t.breaker.allow():
@@ -51,7 +71,7 @@ class Upstream:
             payload = dict(body, model=t.model) if t.model else body
             start = time.perf_counter()
             try:
-                r = await t.client.post("/v1/chat/completions", json=payload)
+                r = await t.client.post("/v1/chat/completions", json=payload, headers=headers)
             except httpx.HTTPError as e:
                 t.breaker.failure()
                 self._report(t.name, "error")
@@ -68,6 +88,46 @@ class Upstream:
             t.breaker.success()
             self._report(t.name, "ok" if r.status_code < 400 else str(r.status_code))
             return reply
+        if last is None:
+            raise NoUpstream("every upstream's circuit breaker is open")
+        return last
+
+    async def stream(self, body: dict, headers: dict | None = None) -> "Stream | Reply":
+        """Like chat(), for a streaming request: the fallback and the breakers act on the status, before the first
+        byte of the answer, and the answer is then passed on as the model writes it. Once streaming has started
+        there is nothing to fall back to; a stream that breaks is cut off for the client too."""
+        last: Reply | None = None
+        for t in self.targets:
+            if not t.breaker.allow():
+                self._report(t.name, "breaker-open")
+                continue
+            payload = dict(body, model=t.model) if t.model else body
+            start = time.perf_counter()
+            try:
+                req = t.client.build_request("POST", "/v1/chat/completions", json=payload, headers=headers)
+                r = await t.client.send(req, stream=True)
+            except httpx.HTTPError as e:
+                t.breaker.failure()
+                self._report(t.name, "error")
+                msg = {"error": {"message": f"{type(e).__name__} from {t.name}", "type": "upstream_error"}}
+                last = Reply(502, json.dumps(msg).encode(), "application/json", t.name, time.perf_counter() - start)
+                continue
+            ctype = r.headers.get("content-type", "application/json")
+            if r.status_code != 200:
+                content = await r.aread()
+                await r.aclose()
+                reply = Reply(r.status_code, content, ctype, t.name, time.perf_counter() - start)
+                if r.status_code in RETRYABLE:
+                    t.breaker.failure()
+                    self._report(t.name, str(r.status_code))
+                    last = reply
+                    continue
+                t.breaker.success()
+                self._report(t.name, str(r.status_code))
+                return reply
+            t.breaker.success()
+            self._report(t.name, "ok")
+            return Stream(t.name, r, ctype, on_error=lambda name=t.name: self._report(name, "stream-broken"))
         if last is None:
             raise NoUpstream("every upstream's circuit breaker is open")
         return last

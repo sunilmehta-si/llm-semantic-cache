@@ -28,4 +28,27 @@ class Metrics:
                                 registry=r)
         self.breaker = Gauge("semcache_breaker_open", "1 while an upstream's circuit breaker is open", ["upstream"],
                              registry=r)
+        self.store_errors = Counter("semcache_store_errors_total",
+                                    "Store calls that failed; the request was answered without the cache",
+                                    ["op"], registry=r)
+        self.rejected = Counter("semcache_rejected_total", "Requests refused before reaching the cache or the model",
+                                ["reason"], registry=r)
+        self.key_reloads = Counter("semcache_api_keys_reloads_total",
+                                   "Re-reads of SEMCACHE_API_KEYS_FILE after it changed, by outcome (ok, error)",
+                                   ["outcome"], registry=r)
+        self.embed_cache = Counter("semcache_embed_cache_total",
+                                   "Question vectors looked up in the embedding cache, by result (hit, miss)",
+                                   ["result"], registry=r)
+        self.embed_seconds = Histogram("semcache_embed_seconds", "Calls to the embedding server, by duration",
+                                       buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5),
+                                       registry=r)
+        self.embed_errors = Counter("semcache_embed_errors_total",
+                                    "Embedding calls that failed, by how (timeout, connect, status-NNN, bad-response)",
+                                    ["kind"], registry=r)
+        self.too_old = Counter("semcache_max_age_refused_total",
+                               "Stored answers not served because they were older than the client's max-age",
+                               registry=r)
+        self.long_questions = Counter("semcache_long_questions_total",
+                                      "Questions over SEMCACHE_MAX_SEMANTIC_CHARS: matched exactly, never by meaning",
+                                      registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

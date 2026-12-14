@@ -12,24 +12,83 @@ client ──> semcache ──exact or close-enough match──> stored answer  
 
 ## How a request is answered
 
-1. **Bypass.** Streaming, tool calls, `n > 1`, `temperature` above `SEMCACHE_MAX_TEMPERATURE` (default 0, and
+1. **Bypass.** Tool calls, `n > 1`, `temperature` above `SEMCACHE_MAX_TEMPERATURE` (default 0, and
    a request without `temperature` counts as OpenAI's default of 1), and `Cache-Control: no-cache` go straight to
    the model. These answers are not repeatable, so serving a stored one would be wrong.
 2. **Exact match.** Same scope, same question after lower-casing and collapsing whitespace. No embedding call.
+   A question sent as a list of text parts is the same question as the string; one with an image, audio or a
+   file in it is not cached (`x-semcache-bypass: non-text-content`).
 3. **Semantic match.** The question is embedded (any `POST /v1/embeddings` server) and compared, by cosine
    similarity, with the questions stored **in the same scope**. At or above `SEMCACHE_THRESHOLD` the stored answer
    is returned with `x-semcache: semantic` and `x-semcache-similarity`, unless the guard (`SEMCACHE_GUARD`, off by
    default; see [The guard](#the-guard)) finds the two questions differ in a number or a negation: then it is a miss.
+   A question longer than `SEMCACHE_MAX_SEMANTIC_CHARS` (2,000) is matched exactly only: embedding models read
+   a few hundred tokens and many servers cut the rest off silently, so two long questions that start with the
+   same pasted text would get one vector and each other's answers (`semcache_long_questions_total`).
 4. **Miss.** The request goes to the model. A complete answer (`finish_reason: stop`, no tool calls) is stored; an
    error or a cut-off answer is not.
 
+A client that needs a fresh answer sends `Cache-Control: max-age=N`: stored answers older than `N` seconds are
+not served (`semcache_max_age_refused_total`), and the answer the model then gives replaces the old one. With
+`max-age=0` the request always reaches the model, and its answer is stored for the next; `no-cache` neither
+looks nor stores.
+
 **Scope** is everything except the last user message: model, system prompt, earlier turns, `max_tokens`,
-sampling settings, `response_format`, `stop`. Only the last user message is compared by meaning. So "What is
+sampling settings, `response_format`, `stop`, and any field a server adds (vLLM's `top_k` or
+`chat_template_kwargs`, OpenAI's `reasoning_effort`). Only fields that cannot change the answer are left out:
+`stream`, `user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
+`temperature` is 0. Only the last user message is compared by meaning. So "What is
 the refund window?" under one shop's system prompt never gets the answer written for another shop, and the
 same question after a different conversation is a different question.
 
 Every response says what happened: `x-semcache: exact | semantic | miss | bypass`, plus `x-semcache-bypass`
 (the reason), `x-semcache-upstream` (`primary` or `fallback`) and `x-semcache-shared` (see below).
+
+## Streaming
+
+`stream: true` requests are cached like any other; streaming and plain requests share answers.
+
+- **Hit.** The stored answer is sent as OpenAI chunk events, about a word per event, then `data: [DONE]`, with a
+  usage event when `stream_options.include_usage` asks for one.
+- **Miss.** The model's stream is passed on as it is written (the first token is not held back for the rest)
+  and read on the way through; when it ends with `[DONE]` and `finish_reason: stop`, the answer is stored. A
+  stream that breaks, ends early or is cut off by `max_tokens` is not stored.
+- **Before the first byte** a streamed request gets the breakers and the fallback like any other; after it
+  there is nothing to fall back to, and a broken stream is cut off for the client too
+  (`semcache_upstream_requests_total{outcome="stream-broken"}`).
+- **Usage.** semcache asks the model for usage on a streamed miss, so the stored answer records the tokens it
+  saves, and removes that event from the stream of a client that did not ask for it
+  (`SEMCACHE_STREAM_USAGE=false` for a server that refuses `stream_options`).
+- **Not shared.** Identical streamed misses each go to the model: single-flight would hold back their first
+  token until another request's answer had finished.
+
+## Who can use it
+
+A cache answers without the model, and without whatever checks keys in front of the model, so it needs its own
+key check. Set `SEMCACHE_API_KEYS_FILE` to a file of `name:key` lines:
+
+```
+# one line per client
+shop-a:sk-a-3f9c...
+shop-b:sk-b-81d2...
+```
+
+Then a chat request without `Authorization: Bearer` and one of those keys gets `401` (`invalid_api_key`) before
+the cache is looked at. Only SHA-256 digests of the keys are kept in memory. The file is re-read when it
+changes (checked at most every 10 seconds), so a rotated Kubernetes Secret takes effect without a restart; a
+change that does not parse keeps the keys already loaded (`semcache_api_keys_reloads_total{outcome="error"}`). `/healthz`, `/readyz` and
+`/metrics` stay open for probes and scrapers. Without the file, anyone who can reach the proxy can use it.
+
+By default every caller shares one cache: right for one application in front of one model, wrong for tenants
+whose answers must stay their own. `SEMCACHE_PARTITION` keeps them apart:
+
+| `SEMCACHE_PARTITION` | Answers shared between |
+|---|---|
+| empty (default) | every caller |
+| `caller` | requests with the same key's name (needs `SEMCACHE_API_KEYS_FILE`) |
+| `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`) |
+
+The partition is part of the scope, so a tenant's answer is never a hit, exact or semantic, for another tenant.
 
 ## What keeps it safe under load
 
@@ -44,7 +103,14 @@ Every response says what happened: `x-semcache: exact | semantic | miss | bypass
   the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. With every breaker open the answer is `503` with
   `Retry-After`.
 - **Fail open.** If the embedding server is down, requests go to the model as if the cache were not there
-  (`x-semcache-bypass: embed-error`).
+  (`x-semcache-bypass: embed-error`). The same holds for the store: with Redis unreachable a request is answered
+  by the model (`x-semcache-bypass: store-error`, `semcache_store_errors_total{op}`), and an answer that cannot
+  be written is still returned. `/readyz` reports the store as down so the outage is visible.
+- **Bounded request bodies.** A body over `SEMCACHE_MAX_BODY_BYTES` (4 MiB) is refused with `413` before it is
+  parsed; a declared length is checked before reading, a chunked body is read only up to the limit.
+- **One embedding per question.** The vectors of the last `SEMCACHE_EMBED_CACHE_SIZE` (10,000) questions are
+  kept, so a question that misses again (under another system prompt, for another tenant, after an answer that
+  could not be stored) is not sent to the embedding server again. A failed embedding is not remembered.
 - **No event-loop stalls.** In the memory store, searching a scope with more than 2,000 entries runs on a worker
   thread, so one big similarity search does not hold up every other request.
 
@@ -66,8 +132,102 @@ SEMCACHE_UPSTREAM_URL=http://localhost:8000 SEMCACHE_EMBED_URL=http://localhost:
 SEMCACHE_EMBED_MODEL=all-minilm semcache --host 0.0.0.0 --port 8080
 ```
 
+`semcache config` prints the settings in force (secrets only as `(set)`), checks the API keys file, warns about
+`SEMCACHE_*` variables that are not settings, and exits 1 on anything that would stop start-up:
+`kubectl exec deploy/semcache -- semcache config`.
+
+A server that wants a key gets one from `SEMCACHE_UPSTREAM_API_KEY`, `SEMCACHE_FALLBACK_API_KEY` or
+`SEMCACHE_EMBED_API_KEY`, sent as `Authorization: Bearer`; the keys are kept out of the settings' printed form.
+The client's own `Authorization` and cookies never reach the model; its `x-request-id`, `traceparent` and
+`tracestate` do (`SEMCACHE_FORWARD_HEADERS`), so a trace continues through the model server. Listing a
+credential header there stops start-up.
+
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
-see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the store) and `/metrics`.
+see [Configuration](#configuration). `/healthz`, `/readyz` (checks the store) and `/metrics`.
+
+## Run it on Kubernetes
+
+Each tagged release pushes a linux/amd64 and linux/arm64 image to `ghcr.io/sunilmehta-si/llm-semantic-cache`,
+with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-si/llm-semantic-cache:<tag>
+--repo sunilmehta-si/llm-semantic-cache`). [deploy/](deploy/) holds:
+
+- `semcache.yaml`: two replicas sharing Redis, settings in a ConfigMap, the admin token and API keys from a
+  Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
+  minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
+  streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
+- `redis.yaml`: a single Redis 8 without persistence, for trying it out.
+- `alerts.yaml`: Prometheus alerts (every upstream down, a breaker open, embedding or Redis failures, an
+  unreadable keys file, breaking streams), unit-tested with `promtool` in `alerts.test.yaml`.
+
+```bash
+kubectl create secret generic semcache --from-literal=admin-token="$(openssl rand -hex 32)" \
+  --from-file=api-keys=./api-keys
+kubectl apply -f deploy/redis.yaml -f deploy/semcache.yaml
+```
+
+CI applies these files unchanged (but for the image, built from the commit) to a kind cluster with a stub
+model server, runs the end-to-end checks against both pods, and rotates a key while they run
+([hack/e2e-kind.sh](hack/e2e-kind.sh)).
+
+## Configuration
+
+Every setting is an environment variable. `semcache config` prints the ones in force.
+
+**Model servers**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway |
+| `SEMCACHE_UPSTREAM_API_KEY` | (none) | bearer token sent to it |
+| `SEMCACHE_FALLBACK_URL` | (empty) | a second server, tried when the first fails or its breaker is open |
+| `SEMCACHE_FALLBACK_MODEL` | (empty) | model name sent to the fallback; empty keeps the request's |
+| `SEMCACHE_FALLBACK_API_KEY` | (none) | bearer token sent to the fallback |
+| `SEMCACHE_UPSTREAM_TIMEOUT` | `120.0` | seconds to wait for a model server |
+| `SEMCACHE_BREAKER_FAILURES` | `5` | consecutive failures that open a breaker |
+| `SEMCACHE_BREAKER_RESET_SECONDS` | `30.0` | how long an open breaker skips its server before one trial request |
+| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials) |
+| `SEMCACHE_STREAM_USAGE` | `true` | ask for usage on streamed misses, so saved tokens are counted |
+
+**Matching**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_EMBED_URL` | `http://localhost:8001` | serves `POST /v1/embeddings` |
+| `SEMCACHE_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | the embedding model; changing it starts semantic matching afresh |
+| `SEMCACHE_EMBED_API_KEY` | (none) | bearer token sent to the embedding server |
+| `SEMCACHE_EMBED_TIMEOUT` | `2.0` | seconds to wait for an embedding; past it the request skips the cache |
+| `SEMCACHE_EMBED_CACHE_SIZE` | `10000` | vectors of recent questions kept in memory; 0 turns it off |
+| `SEMCACHE_THRESHOLD` | `0.95` | cosine similarity at or above which a stored answer is served |
+| `SEMCACHE_GUARD` | (empty) | word checks a semantic hit must also pass: `numbers`, `negation` |
+| `SEMCACHE_MAX_SEMANTIC_CHARS` | `2000` | longer questions are matched exactly only |
+| `SEMCACHE_MAX_TEMPERATURE` | `0.0` | requests sampled hotter than this are not cached |
+
+**Store**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_STORE` | `memory` | `memory` or `redis` |
+| `SEMCACHE_TTL_SECONDS` | `3600` | how long an answer is served |
+| `SEMCACHE_MAX_ENTRIES` | `50000` | memory store only: past it the oldest answers go first |
+| `SEMCACHE_REDIS_URL` | `redis://localhost:6379/0` | the Redis 8 to use |
+| `SEMCACHE_REDIS_PASSWORD` | (none) | its password, kept out of the URL |
+| `SEMCACHE_REDIS_TIMEOUT` | `0.5` | seconds per Redis call; past it the request skips the cache |
+
+**Access**
+
+| Variable | Default | |
+|---|---|---|
+| `SEMCACHE_API_KEYS_FILE` | (empty) | `name:key` lines; when set, clients must send one of the keys |
+| `SEMCACHE_PARTITION` | (empty) | whose answers may be shared: empty (everyone), `caller`, or `header:NAME` |
+| `SEMCACHE_ADMIN_TOKEN` | (none) | turns on `/admin`, and is the bearer token it needs |
+| `SEMCACHE_MAX_BODY_BYTES` | `4194304` | larger request bodies are refused with 413 |
+| `SEMCACHE_ACCESS_LOG` | `false` | one JSON line per chat request on the `semcache.access` logger |
+
+## Access log
+
+With `SEMCACHE_ACCESS_LOG=true`, every chat request writes one JSON line to the `semcache.access` logger: status,
+result, bypass reason, similarity, upstream, whether it was shared, the caller's key name, milliseconds (to the
+headers, for a stream) and the client's `x-request-id`. Never the question, the answer or a key.
 
 ## Metrics
 
@@ -77,11 +237,70 @@ see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the 
 | `semcache_bypass_total{reason}` | why requests skipped the cache |
 | `semcache_guard_refused_total{check}` | semantic hits the guard refused, by the check that refused them |
 | `semcache_best_similarity` | similarity of the closest stored question, hit or not: where to put the threshold |
+| `semcache_stored_total`, `semcache_not_stored_total{reason}` | answers written, and answers kept out and why (`status`, `bad-json`, `finish-reason`, `tool-calls`, `stream-broken`, `incomplete-stream`, `store-error`) |
+| `semcache_entries` | answers held (memory store; for Redis see `/admin/stats`) |
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
 | `semcache_upstream_requests_total{upstream,outcome}` | primary and fallback calls, errors, breaker skips |
 | `semcache_breaker_open{upstream}` | 1 while a breaker is open |
+| `semcache_embed_cache_total{result}` | question vectors reused from memory (`hit`) or fetched from the embedding server |
+| `semcache_embed_seconds`, `semcache_embed_errors_total{kind}` | embedding server latency, and failures by kind (`timeout`, `connect`, `status-503`, `bad-response`) |
 | `semcache_lookup_seconds` | embedding + search time per cacheable request |
+| `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them (`too-large`) |
+| `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |
+| `semcache_max_age_refused_total` | stored answers not served because they were older than the client's `max-age` |
+| `semcache_long_questions_total` | questions too long to match by meaning, matched exactly only |
+| `semcache_store_errors_total{op}` | store calls (get, search, put) that failed and were answered without the cache |
+
+## Admin API
+
+Off unless `SEMCACHE_ADMIN_TOKEN` is set; then every call needs `Authorization: Bearer` with that token (a client
+API key is never accepted), and without it every `/admin` path is a 404.
+
+| Call | What it does |
+|---|---|
+| `GET /admin/stats` | store, entries, generations in flight, each breaker's state, client keys in force, the embedding cache's fill, the settings that decide hits |
+| `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
+| `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
+| `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
+| `DELETE /admin/cache?all=true` | remove every answer (without a parameter the call is refused) |
+| `GET /admin/export` | every live answer with its vector, as JSON lines: every tenant's questions and answers, so keep the file as safe as the cache |
+| `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines are counted and skipped |
+
+To keep a memory store's answers across a rollout, or move them into Redis:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" old:8080/admin/export > answers.jsonl
+curl -s -H "Authorization: Bearer $TOKEN" --data-binary @answers.jsonl new:8080/admin/import
+```
+
+```bash
+curl -s -H "Authorization: Bearer $SEMCACHE_ADMIN_TOKEN" localhost:8080/admin/lookup \
+  -d '{"model":"m","temperature":0,"messages":[{"role":"user","content":"How long does shipping take?"}]}'
+```
+
+## What it costs
+
+`bench/overhead.py` sends 1,000 requests per path, one at a time, through semcache in front of
+[hack/stub_server.py](hack/stub_server.py), which answers chat and embedding calls in well under a millisecond, so
+these are semcache's own costs (Darwin arm64, Python 3.14.7, Redis 8 on the same machine; [results/](results/)):
+
+| path | memory p50 | memory p99 | Redis p50 | Redis p99 |
+|---|---:|---:|---:|---:|
+| straight to the model server (no semcache) | 0.23 ms | 0.56 ms | 0.23 ms | 0.38 ms |
+| bypass: through semcache, not cacheable | 0.90 ms | 1.27 ms | 0.90 ms | 1.36 ms |
+| exact hit | 0.37 ms | 0.87 ms | 0.59 ms | 0.92 ms |
+| semantic hit | 0.99 ms | 1.41 ms | 1.78 ms | 2.90 ms |
+| semantic hit, 10,000 answers in the scope | 1.66 ms | 2.65 ms | 3.31 ms | 4.66 ms |
+| miss: embed, search, model, store | 2.42 ms | 3.21 ms | 7.34 ms | 9.96 ms |
+
+- **The hop is under a millisecond.** A bypass costs 0.67 ms more than going straight to the model server.
+- **An exact hit is cheaper than the hop.** 0.37 ms: one store read, no embedding, no model.
+- **A semantic hit costs about 1 ms in memory and 1.8 ms in Redis**, including a call to the stub embedding
+  server (a real embedding model adds its own time), and more with more answers in the scope to search: 1.7 ms
+  and 3.3 ms at 10,000.
+- **A miss adds 2.4 ms (memory) to 7.3 ms (Redis) to the model's own time**, measured with the 10,000 answers in
+  its scope: embedding, the search, and writing the answer.
 
 ## Choosing the threshold
 

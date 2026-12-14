@@ -53,20 +53,50 @@ class FakeModel:
         self.name = name
         self.calls = 0
         self.bodies = []
+        self.headers = []
         self.status = 200
         self.doc = completion()
         self.delay = 0.0
         self.raise_error = False
+        self.chunk_delay = 0.0
+        self.break_after = None      # streaming: raise a read error after this many events
+
+    async def events(self, body):
+        """The doc as a model server streams it: role, then the content a word at a time, the finish_reason, usage
+        when asked, [DONE]. Written out here rather than with semcache.sse so the proxy is tested against an
+        independent stream."""
+        doc, sent = self.doc, 0
+        head = {"id": doc["id"], "object": "chat.completion.chunk", "created": 1, "model": doc["model"]}
+        c = doc["choices"][0]
+        pieces = [{"role": "assistant"}] + [{"content": w} for w in c["message"]["content"].split(" ")]
+        pieces = [p if i in (0, len(pieces) - 1) or "content" not in p else {"content": p["content"] + " "}
+                  for i, p in enumerate(pieces)]
+        evs = [{**head, "choices": [{"index": 0, "delta": d, "finish_reason": None}]} for d in pieces]
+        evs.append({**head, "choices": [{"index": 0, "delta": {}, "finish_reason": c["finish_reason"]}]})
+        if (body.get("stream_options") or {}).get("include_usage"):
+            evs.append({**head, "choices": [], "usage": doc["usage"]})
+        for e in evs:
+            if self.break_after is not None and sent >= self.break_after:
+                raise httpx.ReadError("peer closed connection without sending complete message body")
+            if self.chunk_delay:
+                await asyncio.sleep(self.chunk_delay)
+            yield b"data: " + json.dumps(e).encode() + b"\n\n"
+            sent += 1
+        yield b"data: [DONE]\n\n"
 
     async def handler(self, request: httpx.Request):
         self.calls += 1
         self.bodies.append(json.loads(request.content))
+        self.headers.append(request.headers)
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.raise_error:
             raise httpx.ConnectError("connection refused", request=request)
         if self.status != 200:
             return httpx.Response(self.status, json={"error": {"message": "overloaded"}})
+        body = self.bodies[-1]
+        if body.get("stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=self.events(body))
         return httpx.Response(200, json=self.doc)
 
     def client(self):

@@ -79,7 +79,6 @@ async def test_model_and_max_tokens_are_part_of_the_scope(store_kind):
 
 
 @pytest.mark.parametrize("fields,headers,reason", [
-    ({"stream": True}, None, "stream"),
     ({"temperature": 0.7}, None, "temperature"),
     ({"tools": [{"type": "function", "function": {"name": "f"}}]}, None, "tools"),
     ({"n": 2}, None, "n"),
@@ -270,10 +269,291 @@ async def test_a_big_scope_is_searched_on_a_worker_thread(monkeypatch):
     from semcache.keys import cache_key
     from tests.test_parts import body
     vec = await h.embedder.embed("x")
+
+    def key(q):
+        return cache_key(body(q, system="You are a support bot."), h.settings.embed_model)
+
     for i in range(2000):
-        await h.store.put(cache_key(body(f"q{i}", system="You are a support bot.")), vec, completion())
+        await h.store.put(key(f"q{i}"), vec, completion())
     await h.ask("first search: 2,000 entries, on the event loop")
     assert calls == []
-    await h.store.put(cache_key(body("q2000", system="You are a support bot.")), vec, completion())
+    await h.store.put(key("q2000"), vec, completion())
     await h.ask("second search: 2,002 entries, on a thread")
     assert len(calls) == 1
+
+
+class BrokenStore:
+    """A store whose backend is down: every call raises, as redis-py does when the server is gone."""
+
+    def __init__(self, fail=("get", "search", "put")):
+        self.fail = set(fail)
+        self.puts = 0
+
+    async def get(self, exact):
+        if "get" in self.fail:
+            raise ConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+
+    async def search(self, scope, vec):
+        if "search" in self.fail:
+            raise TimeoutError("Timeout reading from redis:6379")
+
+    async def put(self, key, vec, response):
+        self.puts += 1
+        if "put" in self.fail:
+            raise ConnectionError("Connection reset by peer")
+
+    async def size(self):
+        return 0
+
+    async def ping(self):
+        raise ConnectionError("Connection refused")
+
+    async def aclose(self):
+        pass
+
+
+def with_store(store, **overrides) -> Harness:
+    h = Harness(**overrides)
+    from semcache.app import create_app
+    from semcache.breaker import CircuitBreaker
+    from semcache.upstream import Target, Upstream
+    targets = [Target("primary", h.primary.client(), CircuitBreaker(3, 30.0, h.clock))]
+    h.store = store
+    h.app = create_app(h.settings, embedder=h.embedder, store=store, upstream=Upstream(targets), metrics=h.metrics)
+    import httpx
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url="http://semcache")
+    return h
+
+
+@pytest.mark.parametrize("op", ["get", "search"])
+async def test_when_the_store_is_down_requests_still_reach_the_model(op):
+    h = with_store(BrokenStore(fail=(op,)))
+    r = await h.ask(Q)
+    assert r.status_code == 200
+    assert r.headers["x-semcache"] == "bypass" and r.headers["x-semcache-bypass"] == "store-error"
+    assert h.primary.calls == 1
+    assert h.metric("semcache_store_errors_total", op=op) == 1
+    assert (await h.http.get("/readyz")).status_code == 503
+
+
+async def test_an_answer_the_store_cannot_write_is_still_returned():
+    h = with_store(BrokenStore(fail=("put",)))
+    r = await h.ask(Q)
+    assert r.status_code == 200 and r.headers["x-semcache"] == "miss"
+    assert r.json()["choices"][0]["message"]["content"] == "It is 30 days."
+    assert h.metric("semcache_not_stored_total", reason="store-error") == 1
+    assert h.metric("semcache_store_errors_total", op="put") == 1
+
+
+async def test_a_redis_that_cannot_be_reached_is_a_bypass_not_a_500():
+    import redis.asyncio as aioredis
+
+    from semcache.store import RedisStore
+    dead = RedisStore(aioredis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2), 60)
+    h = with_store(dead)
+    r = await h.ask(Q)
+    assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "store-error"
+
+
+async def test_a_question_sent_as_text_parts_is_the_same_question_as_a_string():
+    h = Harness()
+    await h.ask(Q)
+    msgs = [{"role": "system", "content": "You are a support bot."},
+            {"role": "user", "content": [{"type": "text", "text": Q}]}]
+    r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": 0, "messages": msgs})
+    assert r.headers["x-semcache"] == "exact"
+    assert h.primary.calls == 1
+
+
+async def test_a_question_with_an_image_is_not_cached():
+    h = Harness()
+    parts = [{"type": "text", "text": "What is in this picture?"},
+             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    msgs = [{"role": "user", "content": parts}]
+    for _ in range(2):
+        r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": 0, "messages": msgs})
+        assert r.headers["x-semcache-bypass"] == "non-text-content"
+    assert h.primary.calls == 2
+
+
+async def test_a_body_over_the_limit_is_refused_before_it_is_read():
+    h = Harness(max_body_bytes=1000)
+    r = await h.ask("x" * 2000)
+    assert r.status_code == 413
+    assert h.primary.calls == 0 and h.embedder.calls == 0
+    assert h.metric("semcache_rejected_total", reason="too-large") == 1
+    assert (await h.ask("short")).status_code == 200
+
+
+async def test_a_chunked_body_over_the_limit_is_refused_too():
+    h = Harness(max_body_bytes=1000)
+
+    async def chunks():
+        for _ in range(20):
+            yield b"x" * 100
+
+    r = await h.http.post("/v1/chat/completions", content=chunks(), headers={"content-type": "application/json"})
+    assert r.status_code == 413
+
+
+async def test_request_ids_and_trace_context_reach_the_model_but_client_credentials_do_not():
+    h = Harness()
+    tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    await h.ask(Q, headers={"traceparent": tp, "x-request-id": "r-1", "authorization": "Bearer client-key",
+                            "cookie": "session=1"})
+    await h.ask(Q, headers={"traceparent": tp}, temperature=1)      # bypass path too
+    for sent in h.primary.headers:
+        assert sent["traceparent"] == tp
+        assert "authorization" not in sent and "cookie" not in sent
+    assert h.primary.headers[0]["x-request-id"] == "r-1"
+
+
+def test_forwarding_a_credential_is_refused():
+    from semcache.config import Settings
+    with pytest.raises(ValueError, match="must not pass on authorization"):
+        Settings.from_env({"SEMCACHE_FORWARD_HEADERS": "x-request-id, Authorization"})
+
+
+async def test_a_question_asked_again_after_a_miss_is_embedded_once():
+    from tests.conftest import completion
+    h = Harness()
+    h.primary.doc = completion("It is 3", finish="length")        # never stored, so every repeat misses
+    for system in ("Shop A", "Shop B", "Shop A"):
+        assert (await h.ask(Q, system=system)).headers["x-semcache"] == "miss"
+    assert h.primary.calls == 3
+    assert h.embedder.calls == 1
+    assert h.metric("semcache_embed_cache_total", result="hit") == 2
+
+
+async def test_the_embedding_cache_keeps_the_most_recent_questions():
+    h = Harness(embed_cache_size=2, max_entries=1)
+    for q in ("a", "b", "a", "c", "b"):
+        await h.ask(q, system=q + "?")                            # a new scope each time: always a miss
+    assert h.embedder.calls == 4                                  # a, b, c, then b again (pushed out by c)
+
+
+async def test_the_embedding_cache_can_be_turned_off():
+    h = Harness(embed_cache_size=0)
+    for system in ("Shop A", "Shop B"):
+        await h.ask(Q, system=system)
+    assert h.embedder.calls == 2
+
+
+async def test_a_failed_embedding_is_not_remembered():
+    h = Harness()
+    h.embedder.fail = True
+    await h.ask(Q)
+    h.embedder.fail = False
+    await h.ask(Q, system="other")
+    assert h.embedder.calls == 2 and h.metric("semcache_embed_cache_total", result="hit") == 0
+
+
+async def test_a_redis_that_stops_answering_costs_the_timeout_not_the_request():
+    """A server that accepts the connection and never replies: the stall redis-py waits on forever without a
+    socket timeout."""
+    import asyncio
+    import time
+
+    from semcache.app import build_store
+    from semcache.config import Settings
+
+    async def silent(reader, writer):
+        await asyncio.sleep(3600)
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        store = build_store(Settings(store="redis", redis_url=f"redis://127.0.0.1:{port}/0", redis_timeout=0.2))
+        h = with_store(store)
+        start = time.perf_counter()
+        r = await asyncio.wait_for(h.ask(Q), timeout=5)
+        assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "store-error"
+        assert time.perf_counter() - start < 2
+    finally:
+        server.close()
+
+
+async def test_cache_control_max_age_refuses_answers_older_than_the_client_accepts(store_kind):
+    h = Harness(store_kind)
+    h.store.clock = h.clock
+    angles(h)
+    await h.ask(Q)
+    h.clock.t += 120                                          # the stored answer is now two minutes old
+    r = await h.ask(Q, headers={"cache-control": "max-age=300"})
+    assert r.headers["x-semcache"] == "exact" and r.headers["x-semcache-age"] == "120"
+    r = await h.ask(PARAPHRASE, headers={"cache-control": "max-age=60"})
+    assert r.headers["x-semcache"] == "miss"
+    r = await h.ask(Q, headers={"cache-control": "max-age=60"})
+    assert r.headers["x-semcache"] == "miss"                 # refreshed: the new answer replaces the old
+    r = await h.ask(Q, headers={"cache-control": "max-age=60"})
+    assert r.headers["x-semcache"] == "exact"
+    assert h.metric("semcache_max_age_refused_total") == 2
+    assert h.primary.calls == 3
+
+
+async def test_max_age_zero_asks_the_model_and_stores_the_answer():
+    h = Harness()
+    await h.ask(Q)
+    r = await h.ask(Q, headers={"cache-control": "max-age=0"})
+    assert r.headers["x-semcache"] == "miss" and h.primary.calls == 2
+    assert (await h.ask(Q)).headers["x-semcache"] == "exact"
+
+
+def test_max_age_parsing():
+    from semcache.lookup import max_age
+    assert max_age({"cache-control": "max-age=60"}) == 60
+    assert max_age({"cache-control": "private, Max-Age = 5 , foo"}) == 5
+    assert max_age({"cache-control": 'max-age="7"'}) == 7
+    assert max_age({"cache-control": "s-maxage=60"}) is None
+    assert max_age({}) is None
+
+
+async def test_long_questions_are_matched_exactly_never_by_meaning(store_kind):
+    """Two long questions that start with the same pasted text: an embedding server that truncates gives them one
+    vector, and the second would be served the first one's answer."""
+    h = Harness(store_kind, max_semantic_chars=100)
+    doc = "Here is our contract. " * 20
+    first, second = doc + "Summarise it.", doc + "Translate it into French."
+    h.embedder.set(first, 0.0)
+    h.embedder.set(second, 0.0)                          # identical vectors, as after truncation
+    assert (await h.ask(first)).headers["x-semcache"] == "miss"
+    assert (await h.ask(second)).headers["x-semcache"] == "miss"
+    assert h.embedder.calls == 0
+    assert (await h.ask(first)).headers["x-semcache"] == "exact"
+    assert h.metric("semcache_long_questions_total") == 2
+    assert h.primary.calls == 2
+
+
+async def test_a_short_question_is_never_matched_to_a_long_one(store_kind):
+    h = Harness(store_kind, max_semantic_chars=100)
+    long_q = "Tell me about returns. " * 10
+    h.embedder.set(long_q, 0.0)
+    h.embedder.set("Tell me about returns.", 0.0)
+    await h.ask(long_q)
+    assert (await h.ask("Tell me about returns.")).headers["x-semcache"] == "miss"
+
+
+def test_readme_metrics_table_documents_every_metric():
+    import re
+    from pathlib import Path
+
+    from semcache.metrics import Metrics
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("## Metrics", 1)[1].split("\n## ", 1)[0]
+    documented = set(re.findall(r"`(semcache_[a-z_]+)", section))
+    exported = {m.name + ("_total" if m.type == "counter" else "") for m in Metrics().registry.collect()}
+    assert documented == exported
+
+
+def test_every_not_stored_reason_is_documented():
+    import re
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    row = next(line for line in readme.splitlines() if "`semcache_not_stored_total{reason}`" in line)
+    code = "".join(p.read_text() for p in (Path(__file__).resolve().parents[1] / "semcache").glob("*.py"))
+    reasons = set(re.findall(r'not_stored\.labels\("([a-z-]+)"\)', code))
+    reasons |= set(re.findall(r'return "([a-z-]+)"\n', code.split("def storable", 1)[1].split("def build", 1)[0]))
+    reasons |= {"incomplete-stream"}
+    assert "bad-json" in reasons
+    for r in reasons:
+        assert f"`{r}`" in row, r
