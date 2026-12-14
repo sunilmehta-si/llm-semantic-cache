@@ -48,4 +48,7 @@ class Metrics:
         self.too_old = Counter("semcache_max_age_refused_total",
                                "Stored answers not served because they were older than the client's max-age",
                                registry=r)
+        self.long_questions = Counter("semcache_long_questions_total",
+                                      "Questions over SEMCACHE_MAX_SEMANTIC_CHARS: matched exactly, never by meaning",
+                                      registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

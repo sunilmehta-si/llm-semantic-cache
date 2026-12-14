@@ -88,6 +88,15 @@ async def decide(body: dict, headers, caller: str | None, *, s, store, embedder,
         entry, too_old = None, True
     if entry is not None:
         return Decision("exact", key=key, entry=entry, closest=entry, similarity=1.0)
+    if len(key.question) > s.max_semantic_chars:
+        # Embedding models read a few hundred tokens (bge-small and all-minilm 512, many 8,192) and Ollama, TEI
+        # with truncation and others cut the rest off without saying so: two long questions that start alike (the
+        # same pasted document, a different instruction at the end) get the same vector and similarity 1.0. Past
+        # the limit only an exact match is safe; the answer is stored without a vector.
+        m.long_questions.inc()
+        if too_old:
+            m.too_old.inc()
+        return Decision("miss", "long-question", key=key, too_old=too_old)
     try:
         vec = await embedder.embed(key.question)
     except EmbedError:

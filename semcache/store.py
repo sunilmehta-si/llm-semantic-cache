@@ -40,7 +40,7 @@ class MemoryStore:
     def _drop(self, exact: str):
         e = self.entries.pop(exact, None)
         self.vectors.pop(exact, None)
-        if e is not None:
+        if e is not None and exact in self.scopes.get(e.scope, ()):
             self.scopes[e.scope].remove(exact)
             self._matrix.pop(e.scope, None)
             if not self.scopes[e.scope]:
@@ -70,13 +70,15 @@ class MemoryStore:
                 return e, float(sims[i])
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict):
+        """Store an answer. Without a vector (a question too long to embed safely) it can only be an exact hit."""
         if key.exact in self.entries:
             self._drop(key.exact)
         self.entries[key.exact] = Entry(key.space, key.question, response, self.clock(), key.model, key.partition)
-        self.vectors[key.exact] = vec.astype(np.float32)
-        self.scopes.setdefault(key.space, []).append(key.exact)
-        self._matrix.pop(key.space, None)
+        if vec is not None:
+            self.vectors[key.exact] = vec.astype(np.float32)
+            self.scopes.setdefault(key.space, []).append(key.exact)
+            self._matrix.pop(key.space, None)
         while len(self.entries) > self.max_entries:
             self._drop(next(iter(self.entries)))
 
@@ -146,14 +148,15 @@ class RedisStore:
             return e, 2.0 * float(score) - 1.0  # VSIM scores are (1 + cosine) / 2
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray, response: dict):
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict):
         doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": self.clock(),
                           "model": key.model, "partition": key.partition})
         vk = self._vk(key.space)
         async with self.r.pipeline(transaction=True) as p:
             p.set(self._ek(key.exact), doc, ex=self.ttl)
-            p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
-            p.expire(vk, self.ttl)
+            if vec is not None:
+                p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
+                p.expire(vk, self.ttl)
             await p.execute()
 
     async def delete(self, model: str | None = None, partition: str | None = None) -> int:

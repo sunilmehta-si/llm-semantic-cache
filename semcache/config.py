@@ -21,6 +21,7 @@ class Settings:
     api_keys_file: str = ""                        # name:key per line; when set, clients must send one of the keys
     partition: str = ""                            # whose answers may be shared: "" all callers, "caller" (the key's
                                                    # name), or "header:NAME" (the value of a request header)
+    max_semantic_chars: int = 2000                 # longer questions are matched exactly only (see lookup.py)
     embed_cache_size: int = 10_000                 # vectors of recent questions kept in memory; 0 turns it off
     threshold: float = 0.95                        # cosine similarity at or above which a stored answer is reused
     guard: str = ""                                # checks a semantic hit must pass: numbers, negation (see guard.py)
@@ -65,8 +66,8 @@ class Settings:
         parse_guard(self.guard)
         if self.store not in ("memory", "redis"):
             raise ValueError(f"SEMCACHE_STORE must be memory or redis, got {self.store!r}")
-        for name in ("ttl_seconds", "max_entries", "max_body_bytes", "breaker_failures", "breaker_reset_seconds",
-                     "upstream_timeout", "embed_timeout", "redis_timeout"):
+        for name in ("ttl_seconds", "max_entries", "max_body_bytes", "max_semantic_chars", "breaker_failures",
+                     "breaker_reset_seconds", "upstream_timeout", "embed_timeout", "redis_timeout"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"SEMCACHE_{name.upper()} must be above 0, got {getattr(self, name)}")
         if self.embed_cache_size < 0:

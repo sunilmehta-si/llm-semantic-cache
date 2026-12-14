@@ -22,6 +22,9 @@ client ──> semcache ──exact or close-enough match──> stored answer  
    similarity, with the questions stored **in the same scope**. At or above `SEMCACHE_THRESHOLD` the stored answer
    is returned with `x-semcache: semantic` and `x-semcache-similarity`, unless the guard (`SEMCACHE_GUARD`, off by
    default; see [The guard](#the-guard)) finds the two questions differ in a number or a negation: then it is a miss.
+   A question longer than `SEMCACHE_MAX_SEMANTIC_CHARS` (2,000) is matched exactly only: embedding models read
+   a few hundred tokens and many servers cut the rest off silently, so two long questions that start with the
+   same pasted text would get one vector and each other's answers (`semcache_long_questions_total`).
 4. **Miss.** The request goes to the model. A complete answer (`finish_reason: stop`, no tool calls) is stored; an
    error or a cut-off answer is not.
 
@@ -166,6 +169,7 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them (`too-large`) |
 | `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |
 | `semcache_max_age_refused_total` | stored answers not served because they were older than the client's `max-age` |
+| `semcache_long_questions_total` | questions too long to match by meaning, matched exactly only |
 | `semcache_store_errors_total{op}` | store calls (get, search, put) that failed and were answered without the cache |
 
 ## Admin API

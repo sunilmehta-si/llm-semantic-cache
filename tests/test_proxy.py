@@ -506,3 +506,28 @@ def test_max_age_parsing():
     assert max_age({"cache-control": 'max-age="7"'}) == 7
     assert max_age({"cache-control": "s-maxage=60"}) is None
     assert max_age({}) is None
+
+
+async def test_long_questions_are_matched_exactly_never_by_meaning(store_kind):
+    """Two long questions that start with the same pasted text: an embedding server that truncates gives them one
+    vector, and the second would be served the first one's answer."""
+    h = Harness(store_kind, max_semantic_chars=100)
+    doc = "Here is our contract. " * 20
+    first, second = doc + "Summarise it.", doc + "Translate it into French."
+    h.embedder.set(first, 0.0)
+    h.embedder.set(second, 0.0)                          # identical vectors, as after truncation
+    assert (await h.ask(first)).headers["x-semcache"] == "miss"
+    assert (await h.ask(second)).headers["x-semcache"] == "miss"
+    assert h.embedder.calls == 0
+    assert (await h.ask(first)).headers["x-semcache"] == "exact"
+    assert h.metric("semcache_long_questions_total") == 2
+    assert h.primary.calls == 2
+
+
+async def test_a_short_question_is_never_matched_to_a_long_one(store_kind):
+    h = Harness(store_kind, max_semantic_chars=100)
+    long_q = "Tell me about returns. " * 10
+    h.embedder.set(long_q, 0.0)
+    h.embedder.set("Tell me about returns.", 0.0)
+    await h.ask(long_q)
+    assert (await h.ask("Tell me about returns.")).headers["x-semcache"] == "miss"
