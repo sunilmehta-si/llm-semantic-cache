@@ -137,6 +137,12 @@ credential header there stops start-up.
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
 see [semcache/config.py](semcache/config.py). `/healthz`, `/readyz` (checks the store) and `/metrics`.
 
+## Access log
+
+With `SEMCACHE_ACCESS_LOG=true`, every chat request writes one JSON line to the `semcache.access` logger: status,
+result, bypass reason, similarity, upstream, whether it was shared, the caller's key name, milliseconds (to the
+headers, for a stream) and the client's `x-request-id`. Never the question, the answer or a key.
+
 ## Metrics
 
 | Metric | What it tells you |

@@ -34,6 +34,7 @@ class Settings:
     forward_headers: str = "x-request-id,traceparent,tracestate"  # client headers passed on to the model
     stream_usage: bool = True                      # ask the model for usage on streamed misses (and hide it from
                                                    # clients that did not ask), so their saved tokens are counted
+    access_log: bool = False                       # one JSON line per chat request on the semcache.access logger
     max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0

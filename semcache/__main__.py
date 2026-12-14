@@ -54,6 +54,7 @@ def main(argv=None):
 
     from .app import create_app
     from .config import unknown_variables
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     for name in unknown_variables():
         logging.getLogger("semcache").warning("%s is not a semcache setting and is ignored (a typo?)", name)
     uvicorn.run(create_app(), host=a.host, port=a.port, log_level="info")

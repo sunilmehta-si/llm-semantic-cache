@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from . import admin
+from . import accesslog, admin
 from .auth import ApiKeys
 from .breaker import CircuitBreaker
 from .config import Settings, forwarded_headers
@@ -115,6 +115,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     app = FastAPI(title="llm-semantic-cache", lifespan=lifespan)
     app.state.settings, app.state.metrics, app.state.store, app.state.flight = s, m, store, flight
+    if s.access_log:
+        accesslog.install(app)
 
     def answer(reply: Reply, result: str, extra: dict | None = None) -> Response:
         headers = {"x-semcache": result, "x-semcache-upstream": reply.upstream, **(extra or {})}
@@ -255,6 +257,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
         caller = keys.caller(request.headers.get("authorization")) if keys is not None else None
+        request.state.caller = caller
         if keys is not None and caller is None:
             m.rejected.labels("unauthorized").inc()
             return unauthorized()
