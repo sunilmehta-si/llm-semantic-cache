@@ -205,3 +205,21 @@ def test_text_of_content():
     assert text_of([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "a\nb"
     assert text_of([{"type": "text", "text": "a"}, {"type": "input_audio", "input_audio": {}}]) is None
     assert text_of([]) is None and text_of(None) is None and text_of([{"type": "text"}]) is None
+
+
+def test_a_misspelt_setting_is_reported_but_kubernetes_service_variables_are_not():
+    from semcache.config import unknown_variables
+    env = {"SEMCACHE_TRESHOLD": "0.9", "SEMCACHE_THRESHOLD": "0.9", "SEMCACHE_TEST_REDIS_URL": "redis://x",
+           "SEMCACHE_PORT": "tcp://10.0.0.1:8080", "SEMCACHE_SERVICE_HOST": "10.0.0.1",
+           "SEMCACHE_SERVICE_PORT": "8080", "SEMCACHE_SERVICE_PORT_HTTP": "8080",
+           "SEMCACHE_PORT_8080_TCP": "tcp://10.0.0.1:8080", "SEMCACHE_PORT_8080_TCP_ADDR": "10.0.0.1",
+           "SEMCACHE_PORT_8080_TCP_PORT": "8080", "SEMCACHE_PORT_8080_TCP_PROTO": "tcp", "OTHER": "x"}
+    assert unknown_variables(env) == ["SEMCACHE_TRESHOLD"]
+
+
+def test_no_setting_collides_with_a_kubernetes_service_variable():
+    from dataclasses import fields
+
+    from semcache.config import _SERVICE_LINKS
+    for f in fields(Settings):
+        assert not _SERVICE_LINKS.match("SEMCACHE_" + f.name.upper()), f.name

@@ -1,5 +1,6 @@
 """Settings, read from SEMCACHE_* environment variables."""
 import os
+import re
 from dataclasses import dataclass, fields
 
 from .guard import parse as parse_guard
@@ -58,6 +59,21 @@ class Settings:
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
                 raise ValueError(f"SEMCACHE_{name.upper()} must start with http:// or https://, got {url!r}")
+
+
+# Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called
+# "semcache" brings SEMCACHE_PORT, SEMCACHE_SERVICE_HOST, SEMCACHE_PORT_8080_TCP_ADDR and so on. They are not
+# settings and not typos.
+_SERVICE_LINKS = re.compile(r"SEMCACHE_(SERVICE_HOST|SERVICE_PORT(_.*)?|PORT(_\d+_(TCP|UDP|SCTP)(_.*)?)?)$")
+
+
+def unknown_variables(env=None) -> list[str]:
+    """SEMCACHE_* variables that are not settings: most likely a typo (SEMCACHE_TRESHOLD) that would otherwise be
+    ignored without a word, leaving the default in force."""
+    env = os.environ if env is None else env
+    known = {"SEMCACHE_" + f.name.upper() for f in fields(Settings)}
+    return sorted(k for k in env if k.startswith("SEMCACHE_") and k not in known
+                  and not k.startswith("SEMCACHE_TEST_") and not _SERVICE_LINKS.match(k))
 
 
 _KINDS = {int: "a whole number", float: "a number", str: "text", bool: "true or false"}
