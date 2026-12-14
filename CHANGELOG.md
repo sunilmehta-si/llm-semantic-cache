@@ -49,7 +49,7 @@ tested on a real cluster.
 - **End-to-end tests.**
   - 17 checks over real HTTP against two replicas sharing Redis (in CI).
   - The same checks on a kind cluster with the manifests as shipped. That job also rotates a key while the pods
-    run; the new key took effect in 66 s with no restart.
+    run; the new key took effect within the kubelet's sync period (66 s and 96 s in two runs), with no restart.
 - **`bench/overhead.py`** measures semcache's own cost per path; results are in the README.
 
 ### Fixed
