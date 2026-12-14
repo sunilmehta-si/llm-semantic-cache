@@ -17,6 +17,7 @@ class Settings:
     upstream_api_key: str = field(default="", repr=False)
     fallback_api_key: str = field(default="", repr=False)
     embed_api_key: str = field(default="", repr=False)
+    admin_token: str = field(default="", repr=False)  # turns on /admin; sent as Authorization: Bearer
     api_keys_file: str = ""                        # name:key per line; when set, clients must send one of the keys
     partition: str = ""                            # whose answers may be shared: "" all callers, "caller" (the key's
                                                    # name), or "header:NAME" (the value of a request header)

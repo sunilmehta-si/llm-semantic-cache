@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from . import admin
 from .auth import ApiKeys
 from .breaker import CircuitBreaker
 from .config import Settings, forwarded_headers
@@ -330,6 +331,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         if shared:
             m.shared.inc()
         return answer(reply, "miss", {"x-semcache-shared": "1"} if shared else None)
+
+    admin.install(app, s, store, upstream, flight)
 
     @app.get("/healthz")
     async def healthz():
