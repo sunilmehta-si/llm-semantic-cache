@@ -124,6 +124,10 @@ SEMCACHE_UPSTREAM_URL=http://localhost:8000 SEMCACHE_EMBED_URL=http://localhost:
 SEMCACHE_EMBED_MODEL=all-minilm semcache --host 0.0.0.0 --port 8080
 ```
 
+`semcache config` prints the settings in force (secrets only as `(set)`), checks the API keys file, warns about
+`SEMCACHE_*` variables that are not settings, and exits 1 on anything that would stop start-up:
+`kubectl exec deploy/semcache -- semcache config`.
+
 A server that wants a key gets one from `SEMCACHE_UPSTREAM_API_KEY`, `SEMCACHE_FALLBACK_API_KEY` or
 `SEMCACHE_EMBED_API_KEY`, sent as `Authorization: Bearer`; the keys are kept out of the settings' printed form.
 The client's own `Authorization` and cookies never reach the model; its `x-request-id`, `traceparent` and
