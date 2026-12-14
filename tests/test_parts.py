@@ -251,3 +251,34 @@ async def test_each_server_gets_its_own_bearer_token():
 def test_keys_never_appear_in_the_settings_repr():
     s = Settings(upstream_api_key="sk-secret-1", fallback_api_key="sk-secret-2", embed_api_key="sk-secret-3")
     assert "sk-secret" not in repr(s)
+
+
+@pytest.mark.parametrize("respond,outcome", [
+    (lambda req: __import__("httpx").Response(200, json={"data": [{"embedding": [1.0, 0.0]}]}), "ok"),
+    (lambda req: __import__("httpx").Response(503, text="busy"), "status-503"),
+    (lambda req: __import__("httpx").Response(200, json={"data": []}), "bad-response"),
+    (lambda req: __import__("httpx").Response(200, json={"data": [{"embedding": [0.0, 0.0]}]}), "bad-response"),
+    ("timeout", "timeout"),
+    ("connect", "connect"),
+])
+async def test_each_embedding_call_reports_its_time_and_outcome(respond, outcome):
+    import httpx
+
+    from semcache.embed import OpenAIEmbedder
+
+    def handler(request):
+        if respond == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if respond == "connect":
+            raise httpx.ConnectError("refused", request=request)
+        return respond(request)
+
+    seen = []
+    e = OpenAIEmbedder("http://embed", "m", 1.0, on_call=lambda sec, out: seen.append((sec >= 0, out)))
+    e.client._transport = httpx.MockTransport(handler)
+    if outcome == "ok":
+        await e.embed("q")
+    else:
+        with pytest.raises(EmbedError):
+            await e.embed("q")
+    assert seen == [(True, outcome)]

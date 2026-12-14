@@ -39,4 +39,10 @@ class Metrics:
         self.embed_cache = Counter("semcache_embed_cache_total",
                                    "Question vectors looked up in the embedding cache, by result (hit, miss)",
                                    ["result"], registry=r)
+        self.embed_seconds = Histogram("semcache_embed_seconds", "Calls to the embedding server, by duration",
+                                       buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5),
+                                       registry=r)
+        self.embed_errors = Counter("semcache_embed_errors_total",
+                                    "Embedding calls that failed, by how (timeout, connect, status-NNN, bad-response)",
+                                    ["kind"], registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)

@@ -87,7 +87,13 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     s = settings or Settings.from_env()
     m = metrics or Metrics()
     guards = parse_guard(s.guard)
-    embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout, api_key=s.embed_api_key)
+    def embed_call(seconds: float, outcome: str):
+        m.embed_seconds.observe(seconds)
+        if outcome != "ok":
+            m.embed_errors.labels(outcome).inc()
+
+    embedder = embedder or OpenAIEmbedder(s.embed_url, s.embed_model, s.embed_timeout, api_key=s.embed_api_key,
+                                          on_call=embed_call)
     if s.embed_cache_size:
         embedder = CachedEmbedder(embedder, s.embed_cache_size, lambda result: m.embed_cache.labels(result).inc())
     store = store or build_store(s)
