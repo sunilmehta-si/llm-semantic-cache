@@ -101,3 +101,22 @@ def test_serve_stops_with_one_line_for_a_bad_setting_or_a_missing_keys_file(monk
         assert stop.value.code == 2
         assert capsys.readouterr().err.strip() == message
         monkeypatch.delenv(env[0])
+
+
+def test_one_version_everywhere(capsys):
+    import re
+    import tomllib
+    from pathlib import Path
+
+    import semcache
+    from semcache.__main__ import main
+    root = Path(__file__).resolve().parents[1]
+    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    assert semcache.__version__ == version
+    main(["version"])
+    assert capsys.readouterr().out.strip() == f"semcache {version}"
+    manifest = (root / "deploy/semcache.yaml").read_text()
+    image = re.search(r"image: ghcr.io/sunilmehta-si/llm-semantic-cache:(\S+)", manifest)
+    assert image.group(1) == f"v{version}"                          # the tag the release workflow will push
+    changelog = (root / "CHANGELOG.md").read_text()
+    assert re.search(r"^## \[(\S+)\]", changelog, re.M).group(1) == version

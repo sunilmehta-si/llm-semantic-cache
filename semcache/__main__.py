@@ -3,6 +3,7 @@ semcache/config.py).
 
   semcache [serve] [--host H] [--port P] [--graceful-timeout S]
                                            run the proxy
+  semcache version                         print the version
   semcache config                          print the settings in force (secrets shown only as set or not), check
                                            the API keys file, and exit 1 if anything would stop start-up
 """
@@ -42,6 +43,10 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["config"]:
         sys.exit(show_config())
+    if argv[:1] in (["version"], ["--version"]):
+        from . import __version__
+        print(f"semcache {__version__}")
+        return
     if argv[:1] == ["serve"]:
         argv = argv[1:]
     p = argparse.ArgumentParser(prog="semcache", description=__doc__,
