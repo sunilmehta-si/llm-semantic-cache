@@ -44,8 +44,6 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
     cc = headers.get("cache-control", "").lower()
     if "no-cache" in cc or "no-store" in cc:
         return "no-cache-header"
-    if body.get("stream"):
-        return "stream"
     if body.get("tools") or body.get("functions"):
         return "tools"
     if body.get("n", 1) != 1:

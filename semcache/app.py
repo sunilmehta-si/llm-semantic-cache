@@ -28,6 +28,7 @@ from .guard import parse as parse_guard
 from .keys import bypass_reason, cache_key
 from .metrics import Metrics
 from .singleflight import SingleFlight
+from .sse import replay
 from .store import MemoryStore, RedisStore
 from .upstream import NoUpstream, Reply, Stream, Target, Upstream
 
@@ -104,12 +105,21 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         headers = {"x-semcache": result, "x-semcache-upstream": reply.upstream, **(extra or {})}
         return Response(reply.body, status_code=reply.status, media_type=reply.content_type, headers=headers)
 
-    def cached(entry, result: str, similarity: float) -> Response:
+    def cached(entry, result: str, similarity: float, body: dict) -> Response:
         m.requests.labels(result).inc()
         usage = entry.response.get("usage") or {}
         m.tokens_saved.inc(int(usage.get("completion_tokens") or 0))
         headers = {"x-semcache": result, "x-semcache-similarity": f"{similarity:.4f}",
                    "x-semcache-age": str(int(time.time() - entry.created))}
+        if body.get("stream"):   # the stored answer, in the form a streaming client reads
+            include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+
+            async def events():
+                for e in replay(entry.response, include_usage):
+                    yield e
+
+            return StreamingResponse(events(), media_type="text/event-stream",
+                                     headers={**headers, "cache-control": "no-cache"})
         return JSONResponse(entry.response, headers=headers)
 
     def pass_on(request: Request) -> dict:
@@ -210,7 +220,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             m.store_errors.labels("get").inc()
             return await forward(body, "store-error", pass_on(request))
         if entry is not None:
-            return cached(entry, "exact", 1.0)
+            return cached(entry, "exact", 1.0, body)
         try:
             vec = await embedder.embed(key.question)
         except EmbedError:
@@ -226,8 +236,11 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             if found[1] >= s.threshold:
                 why = conflict(key.question, found[0].question, guards)
                 if why is None:
-                    return cached(found[0], "semantic", found[1])
+                    return cached(found[0], "semantic", found[1], body)
                 m.guarded.labels(why).inc()
+
+        if body.get("stream"):
+            return await forward(body, "stream", pass_on(request))
 
         async def generate() -> Reply:
             reply = await upstream.chat(body, pass_on(request))   # a shared call carries the first caller's ids

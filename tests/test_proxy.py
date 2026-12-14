@@ -79,7 +79,6 @@ async def test_model_and_max_tokens_are_part_of_the_scope(store_kind):
 
 
 @pytest.mark.parametrize("fields,headers,reason", [
-    ({"stream": True}, None, "stream"),
     ({"temperature": 0.7}, None, "temperature"),
     ({"tools": [{"type": "function", "function": {"name": "f"}}]}, None, "tools"),
     ({"n": 2}, None, "n"),

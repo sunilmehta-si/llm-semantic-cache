@@ -73,3 +73,20 @@ async def test_a_400_on_a_streamed_request_comes_back_as_json():
     r = await h.ask(Q, stream=True, temperature=1)
     assert r.status_code == 400 and r.json()["error"]["message"] == "overloaded"
     assert h.fallback.calls == 0
+
+
+async def test_a_stored_answer_is_served_to_a_streaming_request(store_kind):
+    h = Harness(store_kind)
+    h.embedder.set(Q, 0.0)
+    h.embedder.set("What's the return window?", 10.0)
+    await h.ask(Q)                                                 # stored from a plain request
+    r = await h.ask(Q, stream=True)
+    assert r.headers["x-semcache"] == "exact" and r.headers["content-type"].startswith("text/event-stream")
+    assert content(r) == "It is 30 days."
+    r = await h.ask("What's the return window?", stream=True, stream_options={"include_usage": True})
+    assert r.headers["x-semcache"] == "semantic"
+    a = Assembler()
+    a.feed(r.content)
+    assert a.complete()["usage"]["completion_tokens"] == 7
+    assert h.primary.calls == 1
+    assert h.metric("semcache_tokens_saved_total") == 14
