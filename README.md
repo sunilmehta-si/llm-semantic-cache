@@ -411,9 +411,18 @@ pytest                                                        # memory store
 SEMCACHE_TEST_REDIS_URL=redis://localhost:6379/0 pytest      # and Redis 8
 ```
 
+End to end, against the stub model server in `hack/` (no model or GPU needed):
+
+```bash
+REDIS_URL=redis://localhost:6379/15 hack/e2e-local.sh   # two replicas sharing Redis, over HTTP
+hack/e2e-kind.sh                                        # the deploy/ manifests on a throwaway kind cluster
+```
+
 CI runs ruff, the tests against a Redis 8 service (a skipped Redis test fails the build), an OSV scan of the
-pinned dependencies, and a Docker build. Dependencies, actions and images are pinned and updated by Dependabot
-after a 14-day cooldown.
+pinned dependencies, promtool on the alerting rules, the HTTP end-to-end checks, and a Docker build. A second job
+creates a kind cluster, applies `deploy/` as shipped, runs the same checks through the Service, and rotates a client
+key while the pods run. Dependencies, actions and images are pinned and updated by Dependabot after a 14-day
+cooldown.
 
 ## License
 

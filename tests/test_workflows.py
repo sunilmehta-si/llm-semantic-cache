@@ -58,3 +58,12 @@ def test_release_notes_are_the_changelog_section_with_absolute_links():
     for version in re.findall(r"^## \[(\d+\.\d+\.\d+)\]", text, re.M):
         assert mod.section(text, version), version
     assert 'python hack/release_notes.py "$GITHUB_REF_NAME"' in (ROOT / ".github/workflows/release.yml").read_text()
+
+
+def test_the_readme_tests_section_names_what_ci_runs():
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    section = (ROOT / "README.md").read_text().split("## Tests", 1)[1].split("\n## ", 1)[0]
+    for script in ("hack/e2e-local.sh", "hack/e2e-kind.sh"):
+        assert script in section and script in ci, script
+    assert "promtool" in section and "promtool" in ci
+    assert "ruff check" in ci and "osv" in ci.lower() and "docker build" in ci
