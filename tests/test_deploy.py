@@ -117,7 +117,8 @@ def test_the_grafana_dashboard_is_generated_and_uses_real_metrics_and_labels():
             assert 'namespace=~"$namespace"' in expr
     covered = {re.sub(r"_(total|bucket)$", "", n)
                for e in exprs for n in re.findall(r"\b(semcache_[a-z_]+)\b", e)}
-    main = {"semcache_requests", "semcache_lookup_seconds", "semcache_best_similarity", "semcache_breaker_open"}
+    main = {"semcache_requests", "semcache_lookup_seconds", "semcache_best_similarity", "semcache_breaker_open",
+            "semcache_request_seconds", "semcache_build_info"}
     assert main <= covered
     ids = [p["id"] for p in dash["panels"]]
     assert len(ids) == len(set(ids))

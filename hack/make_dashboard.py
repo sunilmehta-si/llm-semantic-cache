@@ -65,8 +65,11 @@ PANELS = [
            (rate("semcache_rejected_total", "reason"), "rejected: {{reason}}")], 12, 28, 12, 8, "reqps"),
     panel(13, "timeseries", "Time until the response starts, p50 by result",
           [(f"histogram_quantile(0.5, sum by (le, result) (rate({m('semcache_request_seconds_bucket')}{RATE})))",
-            "{{result}}")], 0, 36, 24, 8, "s",
+            "{{result}}")], 0, 36, 16, 8, "s",
           "A hit against a miss is what the cache saves per request; a stream counts until its headers."),
+    panel(14, "timeseries", "Pods by version", [(f"count by (version) ({m('semcache_build_info')})", "{{version}}")],
+          16, 36, 8, 8, "short", "Two lines for more than 30 minutes is a rollout that has not finished "
+          "(alert SemcacheVersionsMixed)."),
 ]
 
 DASHBOARD = {

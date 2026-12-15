@@ -434,7 +434,7 @@
       "gridPos": {
         "x": 0,
         "y": 36,
-        "w": 24,
+        "w": 16,
         "h": 8
       },
       "fieldConfig": {
@@ -448,6 +448,35 @@
           "refId": "A",
           "expr": "histogram_quantile(0.5, sum by (le, result) (rate(semcache_request_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Pods by version",
+      "description": "Two lines for more than 30 minutes is a rollout that has not finished (alert SemcacheVersionsMixed).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count by (version) (semcache_build_info{namespace=~\"$namespace\"})",
+          "legendFormat": "{{version}}"
         }
       ]
     }
