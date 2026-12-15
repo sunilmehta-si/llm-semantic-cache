@@ -79,13 +79,7 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           notes=$(mktemp)
-          {
-            echo "Image: \`ghcr.io/${GITHUB_REPOSITORY}@${DIGEST}\`"
-            echo
-            echo "Verify the image: \`gh attestation verify oci://ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME} --repo ${GITHUB_REPOSITORY}\`"
-            echo
-            echo "See the [CHANGELOG](CHANGELOG.md) for what changed."
-          } > "$notes"
+          python hack/release_notes.py "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$DIGEST" > "$notes"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/*.whl --clobber
           else

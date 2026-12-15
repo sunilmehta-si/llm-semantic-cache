@@ -37,3 +37,24 @@ def test_the_kind_test_uses_the_shipped_manifests_and_its_own_context():
     env = dict(line.split("=", 1) for line in (ROOT / "hack/e2e-kind.env").read_text().splitlines()
                if line and not line.startswith("#"))
     assert "@sha256:" in env["KIND_NODE_IMAGE"] and len(env["KIND_SHA256_LINUX_AMD64"]) == 64
+
+
+def test_release_notes_are_the_changelog_section_with_absolute_links():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_notes", ROOT / "hack/release_notes.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    changelog = "# Changelog\n\n## [0.3.1] - 2026-12-15\n\n### Fixed\n\n- a\n\n## [0.3.0] - 2026-12-14\n\n- b\n"
+    out = mod.notes("v0.3.1", "o/r", "sha256:abc", changelog)
+    assert out.startswith("### Fixed\n\n- a\n\n---")
+    assert "- b" not in out and "](CHANGELOG.md)" not in out
+    assert "[CHANGELOG.md](https://github.com/o/r/blob/v0.3.1/CHANGELOG.md)" in out
+    assert "`ghcr.io/o/r@sha256:abc`" in out
+    import pytest
+    with pytest.raises(SystemExit, match="no section for 0.3.2"):
+        mod.notes("v0.3.2", "o/r", "sha256:abc", changelog)
+    # every released version has a section the workflow can publish
+    text = (ROOT / "CHANGELOG.md").read_text()
+    for version in re.findall(r"^## \[(\d+\.\d+\.\d+)\]", text, re.M):
+        assert mod.section(text, version), version
+    assert 'python hack/release_notes.py "$GITHUB_REF_NAME"' in (ROOT / ".github/workflows/release.yml").read_text()
