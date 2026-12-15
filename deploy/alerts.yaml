@@ -64,3 +64,14 @@ groups:
           summary: "semcache {{ $labels.pod }}: {{ $value | humanizePercentage }} of streamed answers break mid-stream"
           description: >-
             Clients see answers cut off, and none of them is stored. Look at the model server or the network between.
+
+      - alert: SemcacheVersionsMixed
+        expr: count by (namespace) (count by (namespace, version) (semcache_build_info)) > 1
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "semcache in {{ $labels.namespace }}: {{ $value }} versions have been running for 30 minutes"
+          description: >-
+            A rollout that has not finished: a new pod that never becomes ready, or a PodDisruptionBudget that blocks
+            it. Replicas on different versions can answer the same question differently. See
+            `kubectl rollout status deployment/semcache` and semcache_build_info.

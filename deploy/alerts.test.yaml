@@ -93,3 +93,29 @@ tests:
             exp_annotations:
               summary: "semcache a: 10% of streamed answers break mid-stream"
               description: "Clients see answers cut off, and none of them is stored. Look at the model server or the network between."
+
+  # A rollout: pod b runs 0.3.1 from the start; pod a moves from 0.3.0 to 0.3.1 after 20 minutes in namespace "ok",
+  # never in namespace "stuck".
+  - interval: 1m
+    input_series:
+      - series: 'semcache_build_info{namespace="ok",pod="a",version="0.3.0"}'
+        values: '1x20'
+      - series: 'semcache_build_info{namespace="ok",pod="a2",version="0.3.1"}'
+        values: '_x20 1x40'
+      - series: 'semcache_build_info{namespace="ok",pod="b",version="0.3.1"}'
+        values: '1x60'
+      - series: 'semcache_build_info{namespace="stuck",pod="a",version="0.3.0"}'
+        values: '1x60'
+      - series: 'semcache_build_info{namespace="stuck",pod="b",version="0.3.1"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: SemcacheVersionsMixed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: SemcacheVersionsMixed
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: stuck}
+            exp_annotations:
+              summary: "semcache in stuck: 2 versions have been running for 30 minutes"
+              description: "A rollout that has not finished: a new pod that never becomes ready, or a PodDisruptionBudget that blocks it. Replicas on different versions can answer the same question differently. See `kubectl rollout status deployment/semcache` and semcache_build_info."

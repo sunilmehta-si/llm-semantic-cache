@@ -13,6 +13,8 @@ Observability: a Grafana dashboard, and the metrics to see what a hit saves and 
 - **`semcache_request_seconds{result}`**: time from a chat request's arrival until its response starts, by exact,
   semantic, miss, bypass or rejected.
 - **`semcache_build_info{version}`**, and the version in `GET /admin/stats`.
+- **Alert `SemcacheVersionsMixed`**: more than one version in a namespace for 30 minutes, a rollout that has not
+  finished.
 
 ### Fixed
 
