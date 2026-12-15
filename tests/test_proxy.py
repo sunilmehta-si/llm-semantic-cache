@@ -557,3 +557,18 @@ def test_every_not_stored_reason_is_documented():
     assert "bad-json" in reasons
     for r in reasons:
         assert f"`{r}`" in row, r
+
+
+async def test_request_seconds_by_result_and_the_running_version():
+    import semcache
+    h = Harness()
+    h.primary.delay = 0.05
+    await h.ask(Q)                                                   # miss: waits for the model
+    await h.ask(Q)                                                   # exact hit
+    await h.ask(Q, stream=False, temperature=1.5)                    # bypass
+    await h.http.post("/v1/chat/completions", content=b"{not json")  # rejected
+    count = lambda r: h.metric("semcache_request_seconds_count", result=r)   # noqa: E731
+    assert [count(r) for r in ("miss", "exact", "bypass", "rejected")] == [1, 1, 1, 1]
+    assert h.metric("semcache_request_seconds_sum", result="miss") >= 0.05
+    assert h.metric("semcache_request_seconds_sum", result="exact") < 0.05
+    assert h.metric("semcache_build_info", version=semcache.__version__) == 1

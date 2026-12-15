@@ -52,3 +52,13 @@ class Metrics:
                                       "Questions over SEMCACHE_MAX_SEMANTIC_CHARS: matched exactly, never by meaning",
                                       registry=r)
         self.entries = Gauge("semcache_entries", "Answers held (memory store)", registry=r)
+        self.request_seconds = Histogram(
+            "semcache_request_seconds",
+            "Chat requests, from arrival until the response starts (a stream's headers, before its first chunk), "
+            "by result (exact, semantic, miss, bypass, rejected)", ["result"],
+            buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
+            registry=r)
+        from . import __version__
+        self.build_info = Gauge("semcache_build_info", "Always 1; the version label says which semcache is running",
+                                ["version"], registry=r)
+        self.build_info.labels(__version__).set(1)

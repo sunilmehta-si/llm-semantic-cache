@@ -262,6 +262,12 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
+        start = time.perf_counter()
+        response = await answer_chat(request)
+        m.request_seconds.labels(response.headers.get("x-semcache", "rejected")).observe(time.perf_counter() - start)
+        return response
+
+    async def answer_chat(request: Request):
         caller = keys.caller(request.headers.get("authorization")) if keys is not None else None
         request.state.caller = caller
         if keys is not None and caller is None:

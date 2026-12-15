@@ -250,6 +250,8 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_embed_cache_total{result}` | question vectors reused from memory (`hit`) or fetched from the embedding server |
 | `semcache_embed_seconds`, `semcache_embed_errors_total{kind}` | embedding server latency, and failures by kind (`timeout`, `connect`, `status-503`, `bad-response`) |
 | `semcache_lookup_seconds` | embedding + search time per cacheable request |
+| `semcache_request_seconds{result}` | time from a chat request's arrival until its response starts (a stream's headers), by `exact`, `semantic`, `miss`, `bypass` or `rejected`: what a hit saves against a miss |
+| `semcache_build_info{version}` | always 1; which semcache version each pod runs |
 | `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them (`too-large`) |
 | `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |
 | `semcache_max_age_refused_total` | stored answers not served because they were older than the client's `max-age` |

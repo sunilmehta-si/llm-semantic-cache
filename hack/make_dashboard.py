@@ -63,6 +63,10 @@ PANELS = [
           [(rate("semcache_guard_refused_total", "check"), "guard: {{check}}"),
            (rate("semcache_store_errors_total", "op"), "store error: {{op}}"),
            (rate("semcache_rejected_total", "reason"), "rejected: {{reason}}")], 12, 28, 12, 8, "reqps"),
+    panel(13, "timeseries", "Time until the response starts, p50 by result",
+          [(f"histogram_quantile(0.5, sum by (le, result) (rate({m('semcache_request_seconds_bucket')}{RATE})))",
+            "{{result}}")], 0, 36, 24, 8, "s",
+          "A hit against a miss is what the cache saves per request; a stream counts until its headers."),
 ]
 
 DASHBOARD = {
