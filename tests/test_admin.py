@@ -28,6 +28,8 @@ async def test_stats(store_kind):
     st = (await h.http.get("/admin/stats", headers=ADMIN)).json()
     assert st["store"] == store_kind and st["entries"] == 1 and st["in_flight"] == 0
     assert st["breakers"] == {"primary": "closed"}
+    import semcache
+    assert st["version"] == semcache.__version__
     assert st["api_keys"] is None and st["embed_cache"] == {"entries": 1, "size": 10_000}
     assert st["settings"]["threshold"] == 0.95 and st["settings"]["guard"] == "numbers"
     assert "admin-secret" not in str(st)
