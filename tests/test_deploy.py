@@ -128,3 +128,26 @@ def test_the_grafana_dashboard_is_generated_and_uses_real_metrics_and_labels():
         mine = {(x, y) for x in range(g["x"], g["x"] + g["w"]) for y in range(g["y"], g["y"] + g["h"])}
         assert not mine & cells, p["title"]
         cells |= mine
+
+
+def test_monitoring_yaml_is_generated_and_matches_the_service():
+    import importlib.util
+    import json
+    spec = importlib.util.spec_from_file_location("make_monitoring", ROOT / "hack/make_monitoring.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    text = (ROOT / "deploy/monitoring.yaml").read_text()
+    assert text == gen.render(), "run python hack/make_monitoring.py"
+    docs = text.split("\n---\n")
+    assert [re.search(r"^kind: (\w+)", d, re.M).group(1) for d in docs] == \
+        ["ServiceMonitor", "PrometheusRule", "ConfigMap"]
+    # the ServiceMonitor finds the Service by its label and scrapes its named port
+    service = next(d for d in SEMCACHE.split("\n---\n") if re.search(r"^kind: Service$", d, re.M))
+    assert "labels: {app.kubernetes.io/name: semcache}" in service and "{name: http, port: 8080" in service
+    assert "matchLabels: {app.kubernetes.io/name: semcache}" in docs[0] and "port: http, path: /metrics" in docs[0]
+    # every alert, and the dashboard as Grafana's sidecar expects it
+    alerts = set(re.findall(r"- alert: (\w+)", (ROOT / "deploy/alerts.yaml").read_text()))
+    assert alerts and set(re.findall(r"- alert: (\w+)", docs[1])) == alerts
+    assert 'grafana_dashboard: "1"' in docs[2]
+    embedded = json.loads(json.loads(re.search(r"semcache.json: (.*)$", docs[2], re.M).group(1)))
+    assert embedded == json.loads((ROOT / "deploy/grafana-dashboard.json").read_text())
