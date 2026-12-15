@@ -50,9 +50,10 @@ def test_the_trial_redis_is_the_one_ci_tests_against():
     assert "name: semcache-redis" in REDIS
 
 
-def test_every_metric_the_alerts_use_is_exported():
+def exported() -> tuple[set[str], dict[str, set[str]]]:
+    """Every series name the app can export, and each metric family's label names."""
     from semcache.metrics import Metrics
-    names = set()
+    names, labels = set(), {}
     for metric in Metrics().registry.collect():
         names.add(metric.name)
         if metric.type == "counter":                 # a labelled counter has no samples until first counted
@@ -60,6 +61,15 @@ def test_every_metric_the_alerts_use_is_exported():
         if metric.type == "histogram":
             names.update(metric.name + suffix for suffix in ("_bucket", "_count", "_sum"))
         names.update(s.name for s in metric.samples)
+    # label names, known before the first sample; prometheus_client keeps them on the metric object
+    for metric in vars(Metrics()).values():
+        if hasattr(metric, "_labelnames"):
+            labels[metric._name] = set(metric._labelnames)
+    return names, labels
+
+
+def test_every_metric_the_alerts_use_is_exported():
+    names, _ = exported()
     alerts = (ROOT / "deploy/alerts.yaml").read_text()
     used = set(re.findall(r"\b(semcache_[a-z_]+)\b", alerts))
     assert used and used <= names, used - names
@@ -84,3 +94,61 @@ def test_readme_kubernetes_section_names_files_that_exist():
     for name in ("SemcacheEveryUpstreamDown", "SemcacheUpstreamBreakerOpen", "SemcacheApiKeysFileUnreadable",
                  "SemcacheStreamsBreaking", "SemcacheEmbeddingFailing", "SemcacheStoreFailing"):
         assert f"alert: {name}" in alerts
+
+
+def test_the_grafana_dashboard_is_generated_and_uses_real_metrics_and_labels():
+    import importlib.util
+    import json
+    spec = importlib.util.spec_from_file_location("make_dashboard", ROOT / "hack/make_dashboard.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    text = (ROOT / "deploy/grafana-dashboard.json").read_text()
+    assert text == gen.render(), "run python hack/make_dashboard.py"
+    names, labels = exported()
+    dash = json.loads(text)
+    exprs = [t["expr"] for p in dash["panels"] for t in p["targets"]]
+    for expr in exprs:
+        for metric in re.findall(r"\b(semcache_[a-z_]+)\b", expr):
+            assert metric in names, metric
+            family = re.sub(r"_(total|bucket|count|sum)$", "", metric)
+            for by in re.findall(r"by \(([^)]*)\)", expr):
+                wanted = {b.strip() for b in by.split(",")} - {"le"}
+                assert wanted <= labels.get(family, set()) | ({"le"} & wanted), (metric, wanted)
+            assert 'namespace=~"$namespace"' in expr
+    covered = {re.sub(r"_(total|bucket)$", "", n)
+               for e in exprs for n in re.findall(r"\b(semcache_[a-z_]+)\b", e)}
+    main = {"semcache_requests", "semcache_lookup_seconds", "semcache_best_similarity", "semcache_breaker_open",
+            "semcache_request_seconds", "semcache_build_info"}
+    assert main <= covered
+    ids = [p["id"] for p in dash["panels"]]
+    assert len(ids) == len(set(ids))
+    cells = set()
+    for p in dash["panels"]:                         # panels never overlap on Grafana's 24-column grid
+        g = p["gridPos"]
+        assert g["x"] + g["w"] <= 24
+        mine = {(x, y) for x in range(g["x"], g["x"] + g["w"]) for y in range(g["y"], g["y"] + g["h"])}
+        assert not mine & cells, p["title"]
+        cells |= mine
+
+
+def test_monitoring_yaml_is_generated_and_matches_the_service():
+    import importlib.util
+    import json
+    spec = importlib.util.spec_from_file_location("make_monitoring", ROOT / "hack/make_monitoring.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    text = (ROOT / "deploy/monitoring.yaml").read_text()
+    assert text == gen.render(), "run python hack/make_monitoring.py"
+    docs = text.split("\n---\n")
+    assert [re.search(r"^kind: (\w+)", d, re.M).group(1) for d in docs] == \
+        ["ServiceMonitor", "PrometheusRule", "ConfigMap"]
+    # the ServiceMonitor finds the Service by its label and scrapes its named port
+    service = next(d for d in SEMCACHE.split("\n---\n") if re.search(r"^kind: Service$", d, re.M))
+    assert "labels: {app.kubernetes.io/name: semcache}" in service and "{name: http, port: 8080" in service
+    assert "matchLabels: {app.kubernetes.io/name: semcache}" in docs[0] and "port: http, path: /metrics" in docs[0]
+    # every alert, and the dashboard as Grafana's sidecar expects it
+    alerts = set(re.findall(r"- alert: (\w+)", (ROOT / "deploy/alerts.yaml").read_text()))
+    assert alerts and set(re.findall(r"- alert: (\w+)", docs[1])) == alerts
+    assert 'grafana_dashboard: "1"' in docs[2]
+    embedded = json.loads(json.loads(re.search(r"semcache.json: (.*)$", docs[2], re.M).group(1)))
+    assert embedded == json.loads((ROOT / "deploy/grafana-dashboard.json").read_text())

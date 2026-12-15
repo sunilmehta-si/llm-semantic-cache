@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from . import __version__
 from .keys import CacheKey
 from .lookup import NoMetrics, decide
 from .store import MemoryStore
@@ -35,6 +36,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
         if (refused := allowed(request)) is not None:
             return refused
         return {
+            "version": __version__,
             "store": "memory" if isinstance(store, MemoryStore) else "redis",
             "entries": await store.size(),
             "in_flight": flight.in_flight(),
