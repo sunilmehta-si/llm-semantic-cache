@@ -7,6 +7,7 @@ shop-b:sk-e2e-b, SEMCACHE_ADMIN_TOKEN=e2e-admin, and a fresh cache and stub. Wit
 checks that an answer stored through one replica is a hit on the other (the Redis store is shared).
 """
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -87,6 +88,13 @@ def main(base, stub, other=None):
     check("after delete: shop-a still hits", h.get("x-semcache") == "exact", h.get("x-semcache"))
     status, _, body = call(f"{base}/metrics")
     check("metrics", status == 200 and b'semcache_requests_total{result="semantic"}' in body)
+    text = body.decode()
+    version = re.search(r'^semcache_build_info\{version="([^"]+)"\} 1\.0$', text, re.M)
+    check("metrics: the running version", version and version.group(1) == stats.get("version"),
+          (version and version.group(1), stats.get("version")))
+    counts = re.findall(r'^semcache_request_seconds_count\{result="(\w+)"\} (\S+)$', text, re.M)
+    timed = {result: float(n) for result, n in counts}
+    check("metrics: requests timed by result", timed.get("miss", 0) >= 1 and timed.get("exact", 0) >= 1, timed)
     print(f"{check.failed} failed")
     return 1 if check.failed else 0
 
