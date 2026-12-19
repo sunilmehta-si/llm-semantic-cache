@@ -49,3 +49,21 @@ spec:
   selector: {app.kubernetes.io/name: semcache-redis}
   ports:
     - {name: redis, port: 6379, targetPort: redis}
+---
+# Only semcache may connect. This Redis has no password, and any pod that reached it could read every tenant's
+# questions and answers, or write answers of its own for semcache to serve as cache hits.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: semcache-redis
+  labels: {app.kubernetes.io/name: semcache-redis}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: semcache-redis}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: semcache}
+      ports:
+        - {port: redis, protocol: TCP}

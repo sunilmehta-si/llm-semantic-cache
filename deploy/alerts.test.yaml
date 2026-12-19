@@ -74,10 +74,14 @@ tests:
     input_series:
       - series: 'semcache_api_keys_reloads_total{namespace="ai",pod="a",outcome="error"}'
         values: '0 0 1 1 1'
+      # 100 calls a minute, 10 of them streams, of which 1 breaks: 10% of streams, though 1% of calls. Divided by
+      # every ok call, as before, the alert never fired on a proxy that mostly answers non-streaming requests.
       - series: 'semcache_upstream_requests_total{namespace="ai",pod="a",upstream="primary",outcome="ok"}'
         values: '0+100x30'
-      - series: 'semcache_upstream_requests_total{namespace="ai",pod="a",upstream="primary",outcome="stream-broken"}'
+      - series: 'semcache_upstream_streams_total{namespace="ai",pod="a",upstream="primary"}'
         values: '0+10x30'
+      - series: 'semcache_upstream_requests_total{namespace="ai",pod="a",upstream="primary",outcome="stream-broken"}'
+        values: '0+1x30'
     alert_rule_test:
       - eval_time: 3m
         alertname: SemcacheApiKeysFileUnreadable

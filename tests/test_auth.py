@@ -97,6 +97,9 @@ async def test_without_the_partition_header_nothing_is_cached():
     ("tenant", "SEMCACHE_PARTITION must be empty, caller or header:NAME"),
     ("header:", "SEMCACHE_PARTITION must be empty, caller or header:NAME"),
     ("caller", "needs SEMCACHE_API_KEYS_FILE"),
+    ("header:Authorization", "must not be the authorization header"),   # would store every client's key
+    ("header: x-api-key", "must not be the x-api-key header"),
+    ("header:Cookie", "must not be the cookie header"),
 ])
 def test_bad_partition_settings(value, message):
     from semcache.config import Settings

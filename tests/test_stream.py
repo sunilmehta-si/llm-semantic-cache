@@ -2,9 +2,14 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 
+import httpx
+
+from semcache.breaker import CircuitBreaker
 from semcache.sse import Assembler
-from tests.conftest import Harness
+from semcache.upstream import Stream, Target, Upstream
+from tests.conftest import Clock, Harness
 
 Q = "How long do I have to return an item?"
 
@@ -184,3 +189,45 @@ def test_readme_no_longer_lists_streaming_as_a_bypass():
     bypass = readme.split("1. **Bypass.**", 1)[1].split("2. **Exact match.**", 1)[0]
     assert "stream" not in bypass.lower()
     assert "## Streaming" in readme and "stream" in IGNORED_FIELDS
+
+
+async def test_an_error_body_that_breaks_off_is_a_failed_call_and_the_fallback_answers():
+    """A 503 whose body is cut off while it is read used to escape as an exception: a 500 for the client, no
+    fallback, and the breaker never told."""
+    async def broken_body():
+        yield b'{"error": '
+        raise httpx.ReadError("peer closed connection")
+
+    def primary(request):
+        return httpx.Response(503, headers={"content-type": "application/json"}, content=broken_body())
+
+    def fallback(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"data: [DONE]\n\n")
+
+    seen = []
+    b1, b2 = CircuitBreaker(1, 30, Clock()), CircuitBreaker(1, 30, Clock())
+    up = Upstream([Target("primary", httpx.AsyncClient(transport=httpx.MockTransport(primary), base_url="http://p"),
+                          b1),
+                   Target("fallback", httpx.AsyncClient(transport=httpx.MockTransport(fallback),
+                                                        base_url="http://f"), b2)],
+                  on_result=lambda name, outcome: seen.append((name, outcome)))
+    reply = await up.stream({"model": "m", "stream": True, "messages": []})
+    assert isinstance(reply, Stream) and reply.upstream == "fallback"
+    assert seen == [("primary", "error"), ("fallback", "ok")]
+    assert b1.state == "open"
+    await reply.response.aclose()
+
+
+async def test_streams_are_counted_so_the_breaking_streams_alert_divides_by_streams():
+    h = Harness()
+    await h.ask(Q)                                   # a non-streamed miss: not a stream
+    await h.ask("Where is my order?", stream=True)   # a streamed miss
+    h.primary.break_after = 2
+    try:
+        await h.ask("Can I pay later?", stream=True)
+    except Exception:
+        pass
+    assert h.metric("semcache_upstream_streams_total", upstream="primary") == 2
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="stream-broken") == 1
+    alerts = (Path(__file__).resolve().parents[1] / "deploy/alerts.yaml").read_text()
+    assert "/ sum by (namespace, pod) (rate(semcache_upstream_streams_total[10m]))" in alerts

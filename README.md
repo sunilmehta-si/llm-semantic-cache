@@ -13,8 +13,8 @@ client ──> semcache ──exact or close-enough match──> stored answer  
 ## How a request is answered
 
 1. **Bypass.** Tool calls, `n > 1`, `temperature` above `SEMCACHE_MAX_TEMPERATURE` (default 0, and
-   a request without `temperature` counts as OpenAI's default of 1), and `Cache-Control: no-cache` go straight to
-   the model. These answers are not repeatable, so serving a stored one would be wrong.
+   a request without `temperature`, or with `null`, counts as OpenAI's default of 1; one that is not a number is
+   `x-semcache-bypass: invalid-temperature`), and `Cache-Control: no-cache` go straight to the model. These answers are not repeatable, so serving a stored one would be wrong.
 2. **Exact match.** Same scope, same question after lower-casing and collapsing whitespace. No embedding call.
    A question sent as a list of text parts is the same question as the string; one with an image, audio or a
    file in it is not cached (`x-semcache-bypass: non-text-content`).
@@ -86,7 +86,7 @@ whose answers must stay their own. `SEMCACHE_PARTITION` keeps them apart:
 |---|---|
 | empty (default) | every caller |
 | `caller` | requests with the same key's name (needs `SEMCACHE_API_KEYS_FILE`) |
-| `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`) |
+| `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`). Not `Authorization`, `Cookie` or another credential header: the value is stored with every answer, so semcache refuses to start; use `caller` |
 
 The partition is part of the scope, so a tenant's answer is never a hit, exact or semantic, for another tenant.
 
@@ -98,7 +98,8 @@ The partition is part of the scope, so a tenant's answer is never a hit, exact o
   tries again.
 - **Circuit breaker per upstream.** After `SEMCACHE_BREAKER_FAILURES` consecutive failures (connection errors,
   429, 5xx) the upstream is skipped for `SEMCACHE_BREAKER_RESET_SECONDS`, then one trial request decides whether
-  it is back. A 400 is the request's fault and is returned as is, not retried.
+  it is back; a trial whose client hung up before the answer is given up after another reset period. A 400 is the
+  request's fault and is returned as is, not retried.
 - **Fallback.** With `SEMCACHE_FALLBACK_URL` set, a failed or skipped primary is followed by the fallback, with
   the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. With every breaker open the answer is `503` with
   `Retry-After`.
@@ -155,7 +156,8 @@ with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-s
   Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
   minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
   streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
-- `redis.yaml`: a single Redis 8 without persistence, for trying it out.
+- `redis.yaml`: a single Redis 8 without persistence or a password, for trying it out, with a NetworkPolicy that
+  lets only semcache's pods connect (the kind test checks another pod cannot).
 - `alerts.yaml`: Prometheus alerts (every upstream down, a breaker open, embedding or Redis failures, an
   unreadable keys file, breaking streams, two versions running for 30 minutes), unit-tested with `promtool` in `alerts.test.yaml`.
 - `grafana-dashboard.json`: hit rate, tokens saved, lookup and embedding latency, where questions land against the
@@ -249,13 +251,14 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
 | `semcache_upstream_requests_total{upstream,outcome}` | primary and fallback calls, errors, breaker skips |
+| `semcache_upstream_streams_total{upstream}` | streamed answers the model started; with `outcome="stream-broken"` above, the share that broke off |
 | `semcache_breaker_open{upstream}` | 1 while a breaker is open |
 | `semcache_embed_cache_total{result}` | question vectors reused from memory (`hit`) or fetched from the embedding server |
 | `semcache_embed_seconds`, `semcache_embed_errors_total{kind}` | embedding server latency, and failures by kind (`timeout`, `connect`, `status-503`, `bad-response`) |
 | `semcache_lookup_seconds` | embedding + search time per cacheable request |
 | `semcache_request_seconds{result}` | time from a chat request's arrival until its response starts (a stream's headers), by `exact`, `semantic`, `miss`, `bypass` or `rejected`: what a hit saves against a miss |
 | `semcache_build_info{version}` | always 1; which semcache version each pod runs |
-| `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them (`too-large`) |
+| `semcache_rejected_total{reason}` | requests refused before the cache or the model saw them: `unauthorized` (no or an unknown key), `too-large`, `bad-json` (not JSON, or not an object) |
 | `semcache_api_keys_reloads_total{outcome}` | re-reads of the keys file after a change; `error` kept the old keys |
 | `semcache_max_age_refused_total` | stored answers not served because they were older than the client's `max-age` |
 | `semcache_long_questions_total` | questions too long to match by meaning, matched exactly only |
@@ -364,8 +367,10 @@ An embedding hardly sees the one word that changes an answer. `SEMCACHE_GUARD` t
 word checks that a semantic hit must also pass; a hit that fails one goes to the model as a miss and counts in
 `semcache_guard_refused_total{check}`. Exact hits are not checked.
 
-- `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025.
-- `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...).
+- `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025, and
+  "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a minus).
+- `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
+  apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one.
 
 ```bash
 SEMCACHE_GUARD=numbers,negation semcache ...
@@ -402,6 +407,9 @@ python -m bench.guard --pairs data/qqp.jsonl --results results/all-minilm-qqp.js
 | `numbers,negation` + order * | 80.3% | 64.3% | 49.7% | 86.3% | 73.9% | 48.1% |
 
 \* not a guard check: measured here to see whether a word check can catch reordering.
+
+These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes and minus signs;
+the two benchmarks were not run again for that.
 
 - **On real questions it helps a little and costs little.** `numbers,negation` refuses 1 in 7 (all-minilm) or 1
   in 9 (nomic-embed-text) of the hits for a different question, and under 2% of the paraphrase hits.

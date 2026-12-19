@@ -10,15 +10,22 @@ BOTH = ("numbers", "negation")
 def test_tokens_split_contractions_into_not():
     assert tokens("Why can't I log in?") == ["why", "ca", "not", "i", "log", "in"]
     assert tokens("Costs 1,200.50 USD") == ["costs", "1,200.50", "usd"]
+    assert tokens("From -5 to 5") == ["from", "-5", "to", "5"]
 
 
 @pytest.mark.parametrize("asked, stored, want", [
     ("Tax brackets for 2024", "Tax brackets for 2025", "numbers"),
     ("Is 1,000 enough?", "Is 1000 enough?", None),                       # same number, other spelling
+    ("What happens at -40 degrees?", "What happens at 40 degrees?", "numbers"),
+    ("What happens at \u221240 degrees?", "What happens at -40 degrees?", None),   # the minus sign U+2212
+    ("Symptoms of covid-19", "Symptoms of covid 19", None),             # a hyphen is not a minus
+    ("Takes 1-2 days", "Takes 1 to 2 days", None),
     ("Top 10 laptops", "Best laptops", "numbers"),
     ("Can I cancel my order?", "Can I not cancel my order?", "negation"),
     ("Why doesn't it start?", "Why does it start?", "negation"),
     ("Why won't it start?", "Why doesn't it start?", None),             # both negate
+    ("Why can\u2019t I cancel?", "Why can I cancel?", "negation"),       # a phone keyboard's apostrophe
+    ("Why can\u2019t I cancel?", "Why can't I cancel?", None),
     ("Flights from Paris to Rome", "Flights from Rome to Paris", None),  # word order: not a word check
 ])
 def test_conflict(asked, stored, want):

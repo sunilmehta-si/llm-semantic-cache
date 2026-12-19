@@ -57,7 +57,7 @@ groups:
       - alert: SemcacheStreamsBreaking
         expr: |
           sum by (namespace, pod) (rate(semcache_upstream_requests_total{outcome="stream-broken"}[10m]))
-            / sum by (namespace, pod) (rate(semcache_upstream_requests_total{outcome="ok"}[10m])) > 0.05
+            / sum by (namespace, pod) (rate(semcache_upstream_streams_total[10m])) > 0.05
         for: 10m
         labels: {severity: warning}
         annotations:

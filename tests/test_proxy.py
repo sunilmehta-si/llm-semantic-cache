@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -376,6 +377,26 @@ async def test_a_question_with_an_image_is_not_cached():
     assert h.primary.calls == 2
 
 
+async def test_a_temperature_that_is_not_a_number_goes_to_the_model_not_a_500():
+    h = Harness()
+    msgs = [{"role": "user", "content": Q}]
+    for value, reason in ((None, "temperature"), ("hot", "invalid-temperature"), (True, "invalid-temperature")):
+        r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": value, "messages": msgs})
+        assert r.status_code == 200 and r.headers["x-semcache-bypass"] == reason, value
+    assert h.metric("semcache_stored_total") == 0
+
+
+async def test_nan_and_infinity_are_not_json_and_are_refused_with_a_400():
+    """Python's JSON reader accepts them; httpx will not send them on, so the request was a 500 at the model call."""
+    h = Harness()
+    for constant in ("NaN", "Infinity", "-Infinity"):
+        raw = json.dumps({"model": "m", "temperature": "X", "messages": [{"role": "user", "content": Q}]})
+        r = await h.http.post("/v1/chat/completions", content=raw.replace('"X"', constant),
+                              headers={"content-type": "application/json"})
+        assert r.status_code == 400, constant
+    assert h.primary.calls == 0
+
+
 async def test_a_body_over_the_limit_is_refused_before_it_is_read():
     h = Harness(max_body_bytes=1000)
     r = await h.ask("x" * 2000)
@@ -572,3 +593,23 @@ async def test_request_seconds_by_result_and_the_running_version():
     assert h.metric("semcache_request_seconds_sum", result="miss") >= 0.05
     assert h.metric("semcache_request_seconds_sum", result="exact") < 0.05
     assert h.metric("semcache_build_info", version=semcache.__version__) == 1
+
+
+async def test_a_body_that_is_not_json_is_counted_as_rejected_with_openais_error_type():
+    h = Harness()
+    for raw in (b"{not json", b"[1, 2]"):
+        r = await h.http.post("/v1/chat/completions", content=raw)
+        assert r.status_code == 400
+        assert r.json()["error"]["type"] == "invalid_request_error"   # what the OpenAI SDKs and clients look for
+    assert h.metric("semcache_rejected_total", reason="bad-json") == 2
+
+
+def test_the_readme_names_every_rejection_reason():
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    reasons = set(re.findall(r'm\.rejected\.labels\("([^"]+)"\)', (root / "semcache/app.py").read_text()))
+    row = next(line for line in (root / "README.md").read_text().splitlines()
+               if line.startswith("| `semcache_rejected_total"))
+    assert reasons == {"unauthorized", "too-large", "bad-json"}
+    assert all(f"`{r}`" in row for r in reasons)

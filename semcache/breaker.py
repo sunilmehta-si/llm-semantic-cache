@@ -4,6 +4,9 @@ closed:    requests go through; consecutive failures are counted.
 open:      after `failures` consecutive failures, requests skip this upstream for `reset_after` seconds, so a dead
            model server costs one fast decision instead of a timeout per request.
 half-open: after that, one trial request goes through. Success closes the breaker; failure opens it again.
+           A trial that never reports either (its caller was cancelled: a streaming client that hung up before the
+           model answered) is given up after another `reset_after` seconds, and a new trial goes through. Without
+           that the breaker stayed half-open with its one trial taken, and the upstream was skipped until a restart.
 """
 import time
 
@@ -14,6 +17,7 @@ class CircuitBreaker:
         self.count = 0
         self.opened_at: float | None = None
         self.trial = False
+        self.trial_at = 0.0
 
     @property
     def state(self) -> str:
@@ -25,8 +29,8 @@ class CircuitBreaker:
         s = self.state
         if s == "closed":
             return True
-        if s == "half-open" and not self.trial:
-            self.trial = True
+        if s == "half-open" and (not self.trial or self.clock() - self.trial_at >= self.reset_after):
+            self.trial, self.trial_at = True, self.clock()
             return True
         return False
 

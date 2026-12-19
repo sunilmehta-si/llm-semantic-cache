@@ -22,6 +22,13 @@ def test_keys_ignore_fields_that_do_not_change_the_answer():
     assert a == b
 
 
+def test_n_null_is_one_answer_and_shares_the_key_of_n_1():
+    from semcache.keys import bypass_reason
+    assert bypass_reason(body("Q", n=None), 0.0, {}) is None
+    assert bypass_reason(body("Q", n=2), 0.0, {}) == "n"
+    assert cache_key(body("Q", n=None)) == cache_key(body("Q", n=1)) == cache_key(body("Q"))
+
+
 def test_keys_separate_scope_from_question():
     a, b = cache_key(body("Q1")), cache_key(body("Q2"))
     assert a.scope == b.scope and a.exact != b.exact
@@ -45,6 +52,26 @@ def test_breaker_states():
     assert b.allow()
     b.success()
     assert b.state == "closed" and b.count == 0
+
+
+def test_a_trial_that_never_reports_is_given_up_after_a_reset_period():
+    clock = Clock()
+    b = CircuitBreaker(failures=1, reset_after=10, clock=clock)
+    b.failure()
+    clock.t += 10
+    assert b.allow()          # the trial; its caller is cancelled and never reports success or failure
+    clock.t += 9
+    assert not b.allow()      # still waiting on it
+    clock.t += 1
+    assert b.allow()          # given up: a new trial goes through instead of the upstream being skipped for good
+    b.success()
+    assert b.state == "closed"
+
+
+def test_the_readme_says_a_lost_trial_is_given_up():
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    assert "a trial whose client hung up before the answer is given up after another reset period" in readme
 
 
 def test_a_success_resets_the_failure_count():
@@ -96,6 +123,8 @@ def test_settings_from_env():
     ({"SEMCACHE_MAX_TEMPERATURE": "-0.1"}, "SEMCACHE_MAX_TEMPERATURE must be 0 or more"),
     ({"SEMCACHE_UPSTREAM_URL": "localhost:8000"}, "SEMCACHE_UPSTREAM_URL must start with http:// or https://"),
     ({"SEMCACHE_THRESHOLD": "high"}, "SEMCACHE_THRESHOLD must be a number, got 'high'"),
+    ({"SEMCACHE_FALLBACK_MODEL": "qwen3-1.7b"}, "SEMCACHE_FALLBACK_MODEL is set but SEMCACHE_FALLBACK_URL is not"),
+    ({"SEMCACHE_FALLBACK_API_KEY": "k"}, "SEMCACHE_FALLBACK_API_KEY is set but SEMCACHE_FALLBACK_URL is not"),
 ])
 def test_bad_settings_name_the_variable_to_fix(env, message):
     with pytest.raises(ValueError, match=message.replace("(", r"\(").replace("+", r"\+")):

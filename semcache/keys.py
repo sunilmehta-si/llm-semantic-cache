@@ -12,6 +12,7 @@ under a different system prompt, or after a different conversation.
 """
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 
@@ -48,9 +49,12 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
         return "no-cache-header"
     if body.get("tools") or body.get("functions"):
         return "tools"
-    if body.get("n", 1) != 1:
+    if body.get("n") not in (None, 1):   # null is OpenAI's default of one answer
         return "n"
-    if float(body.get("temperature", 1.0)) > max_temperature:
+    temperature = _temperature(body.get("temperature"))
+    if temperature is None:
+        return "invalid-temperature"    # the model will refuse it; caching would hide that
+    if temperature > max_temperature:
         return "temperature"
     msgs = body.get("messages")
     if not isinstance(msgs, list) or not msgs or not isinstance(msgs[-1], dict) or msgs[-1].get("role") != "user":
@@ -58,6 +62,16 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
     if text_of(msgs[-1].get("content")) is None:
         return "non-text-content"
     return None
+
+
+def _temperature(value) -> float | None:
+    """The request's temperature: null or absent is OpenAI's default of 1. None when it is not a finite number: float()
+    raised on a string or null, and the request got a 500."""
+    if value is None:
+        return 1.0
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def text_of(content) -> str | None:

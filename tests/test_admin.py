@@ -195,3 +195,27 @@ async def test_stats_count_the_client_keys_in_force(tmp_path):
     keys.write_text("a:sk-1\nb:sk-2\nc:sk-3\n")
     h = Harness(admin_token="admin-secret", api_keys_file=str(keys))
     assert (await h.http.get("/admin/stats", headers=ADMIN)).json()["api_keys"] == 3
+
+
+async def test_import_skips_vectors_it_cannot_search_and_carries_on(store_kind):
+    import base64
+    import json
+
+    import numpy as np
+    h = Harness(store_kind, admin_token="admin-secret")
+    h.store.clock = h.clock
+
+    def line(exact, vec, question="q"):
+        b64 = base64.b64encode(np.asarray(vec, dtype=np.float32).tobytes()).decode()
+        return json.dumps({"exact": exact * 64, "space": "s", "question": question, "created": h.clock.t,
+                           "response": {"choices": []}, "vector": b64})
+
+    lines = [line("a", [3.0, 0.0, 0.0, 0.0]),            # not unit length: stored as unit length
+             line("b", [1.0, 0.0, 0.0]),                 # another length than the scope's: was a 500 here
+             line("c", [0.0, 0.0, 0.0, 0.0]),            # zero
+             line("d", [float("nan"), 0.0, 0.0, 0.0]),   # not finite
+             line("e", [0.0, 1.0, 0.0, 0.0], "q2")]      # after the bad ones, still imported
+    r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
+    assert r.json() == {"imported": 2, "expired": 0, "bad": 3}
+    found, sim = await h.store.search("s", np.asarray([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+    assert found.question == "q" and abs(sim - 1.0) < 1e-6

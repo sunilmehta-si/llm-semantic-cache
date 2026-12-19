@@ -50,6 +50,17 @@ def test_the_trial_redis_is_the_one_ci_tests_against():
     assert "name: semcache-redis" in REDIS
 
 
+def test_only_semcache_may_connect_to_the_trial_redis():
+    policy = REDIS.split("kind: NetworkPolicy", 1)[1]
+    assert "podSelector:\n    matchLabels: {app.kubernetes.io/name: semcache-redis}" in policy
+    assert "policyTypes: [Ingress]" in policy
+    assert re.findall(r"matchLabels: \{(.+?)\}", policy) == ["app.kubernetes.io/name: semcache-redis",
+                                                             "app.kubernetes.io/name: semcache"]
+    assert "{name: redis, containerPort: 6379}" in REDIS and "{port: redis, protocol: TCP}" in policy
+    assert "labels: {app.kubernetes.io/name: semcache}" in SEMCACHE.split("template:", 1)[1]
+    assert "a pod without semcache's label cannot reach Redis" in (ROOT / "hack/e2e-kind.sh").read_text()
+
+
 def exported() -> tuple[set[str], dict[str, set[str]]]:
     """Every series name the app can export, and each metric family's label names."""
     from semcache.metrics import Metrics

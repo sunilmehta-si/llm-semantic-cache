@@ -59,6 +59,12 @@ def storable_doc(doc) -> str | None:
     return None
 
 
+def _not_json(name: str):
+    """NaN, Infinity and -Infinity: Python's JSON reader takes them, JSON does not, and httpx refuses to send them on,
+    so a body holding one was a 500 when it was forwarded to the model."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def bearer(key: str) -> dict:
     return {"authorization": f"Bearer {key}"} if key else {}
 
@@ -169,6 +175,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         the stream finished (it is given the exception otherwise). drop_usage hides the usage event semcache asked
         for on the client's behalf."""
         hide = DropUsage() if drop_usage else None
+        m.streams.labels(st.upstream).inc()
 
         async def body():
             try:
@@ -198,7 +205,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def too_large() -> Response:
         return JSONResponse({"error": {"message": f"request body is over {s.max_body_bytes} bytes",
-                                       "type": "invalid_request"}}, status_code=413)
+                                       "type": "invalid_request_error"}}, status_code=413)
 
     async def read_body(request: Request) -> bytes | None:
         """The body, or None when it is over the limit. A declared length is checked before reading a byte; a
@@ -278,11 +285,14 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             m.rejected.labels("too-large").inc()
             return too_large()
         try:
-            body = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request"}}, 400)
+            body = json.loads(raw, parse_constant=_not_json)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            m.rejected.labels("bad-json").inc()
+            return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request_error"}}, 400)
         if not isinstance(body, dict):
-            return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
+            m.rejected.labels("bad-json").inc()
+            return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request_error"}},
+                                400)
         d = await decide(body, request.headers, caller, s=s, store=store, embedder=embedder, guards=guards, m=m)
         if d.result == "bypass":
             return await forward(body, d.reason, pass_on(request))

@@ -80,10 +80,22 @@ class Settings:
         if self.partition == "caller" and not self.api_keys_file:
             raise ValueError("SEMCACHE_PARTITION=caller needs SEMCACHE_API_KEYS_FILE: the caller is the key's name")
         secret = {"authorization", "cookie", "proxy-authorization", "x-api-key", "api-key"}
+        header = self.partition[len("header:"):].strip().lower() if self.partition.startswith("header:") else ""
+        if header in secret:
+            # The partition is kept with every answer, in plain text: /admin/export writes it out and
+            # /admin/cache?partition= takes it, so partitioning by a credential would store the credential.
+            raise ValueError(f"SEMCACHE_PARTITION must not be the {header} header: the partition is stored with every "
+                             "answer; use SEMCACHE_PARTITION=caller to keep each key's answers apart")
         leaked = secret.intersection(forwarded_headers(self.forward_headers))
         if leaked:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
                              "called with semcache's own key (SEMCACHE_UPSTREAM_API_KEY)")
+        for name in ("fallback_model", "fallback_api_key"):
+            if getattr(self, name) and not self.fallback_url:
+                # set for a fallback that does not exist: likely SEMCACHE_FALLBACK_URL was left out or misspelt,
+                # and the proxy would start with no fallback at all
+                raise ValueError(f"SEMCACHE_{name.upper()} is set but SEMCACHE_FALLBACK_URL is not: there is no "
+                                 "fallback to use it")
         for name in ("upstream_url", "fallback_url", "embed_url"):
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
