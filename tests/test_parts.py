@@ -110,6 +110,8 @@ def test_settings_from_env():
     ({"SEMCACHE_MAX_TEMPERATURE": "-0.1"}, "SEMCACHE_MAX_TEMPERATURE must be 0 or more"),
     ({"SEMCACHE_UPSTREAM_URL": "localhost:8000"}, "SEMCACHE_UPSTREAM_URL must start with http:// or https://"),
     ({"SEMCACHE_THRESHOLD": "high"}, "SEMCACHE_THRESHOLD must be a number, got 'high'"),
+    ({"SEMCACHE_FALLBACK_MODEL": "qwen3-1.7b"}, "SEMCACHE_FALLBACK_MODEL is set but SEMCACHE_FALLBACK_URL is not"),
+    ({"SEMCACHE_FALLBACK_API_KEY": "k"}, "SEMCACHE_FALLBACK_API_KEY is set but SEMCACHE_FALLBACK_URL is not"),
 ])
 def test_bad_settings_name_the_variable_to_fix(env, message):
     with pytest.raises(ValueError, match=message.replace("(", r"\(").replace("+", r"\+")):

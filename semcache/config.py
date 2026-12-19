@@ -90,6 +90,12 @@ class Settings:
         if leaked:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
                              "called with semcache's own key (SEMCACHE_UPSTREAM_API_KEY)")
+        for name in ("fallback_model", "fallback_api_key"):
+            if getattr(self, name) and not self.fallback_url:
+                # set for a fallback that does not exist: likely SEMCACHE_FALLBACK_URL was left out or misspelt,
+                # and the proxy would start with no fallback at all
+                raise ValueError(f"SEMCACHE_{name.upper()} is set but SEMCACHE_FALLBACK_URL is not: there is no "
+                                 "fallback to use it")
         for name in ("upstream_url", "fallback_url", "embed_url"):
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
