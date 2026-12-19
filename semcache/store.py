@@ -133,6 +133,11 @@ class MemoryStore:
     async def size(self) -> int:
         return len(self.entries)
 
+    async def dim(self, scope: str) -> int | None:
+        """The length of the vectors searched in a scope, None while it holds none."""
+        rows = self.scopes.get(scope)
+        return rows.m.shape[1] if rows is not None else None
+
     async def items(self):
         """Every live answer as (exact key, entry, vector or None), oldest first."""
         for k, e in list(self.entries.items()):
@@ -279,6 +284,14 @@ class RedisStore:
                 emb = None
             vec = np.asarray([float(x) for x in emb], dtype=np.float32) if emb else None
             yield exact, e, vec
+
+    async def dim(self, scope: str) -> int | None:
+        try:
+            return int(await self.r.execute_command("VDIM", self._vk(scope)))
+        except Exception as e:  # the set does not exist yet
+            if "key does not exist" in str(e).lower():
+                return None
+            raise
 
     async def size(self) -> int:
         n = 0

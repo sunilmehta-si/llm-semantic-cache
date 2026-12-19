@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__
+from .embed import EmbedError, unit
 from .keys import CacheKey
 from .lookup import NoMetrics, decide
 from .store import MemoryStore
@@ -112,7 +113,9 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
     @app.post("/admin/import")
     async def import_(request: Request):
         """Load answers written by /admin/export. An answer past the TTL is skipped; the others keep their age, so
-        they expire when they would have. A line that does not parse is counted and skipped, not fatal."""
+        they expire when they would have. A line that does not parse is counted and skipped, not fatal, and so is
+        one whose vector is zero, not finite, or of another length than the vectors already in its scope (which
+        stopped the import with a 500 halfway)."""
         if (refused := allowed(request)) is not None:
             return refused
         now = getattr(store, "clock", time.time)()
@@ -126,12 +129,16 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 row = json.loads(line)
                 key = CacheKey(scope=row["space"], exact=row["exact"], question=row["question"], space=row["space"],
                                model=row.get("model", ""), partition=row.get("partition", ""))
-                vec = (np.frombuffer(base64.b64decode(row["vector"]), dtype=np.float32).copy()
-                       if row.get("vector") else None)
+                # Unit length again: a dot product is compared with the threshold as a cosine, and a vector twice as
+                # long would score a loosely related question above it.
+                vec = unit(np.frombuffer(base64.b64decode(row["vector"]), dtype=np.float32)) \
+                    if row.get("vector") else None
                 created, response = float(row["created"]), row["response"]
                 if not isinstance(response, dict):
                     raise ValueError("response is not an object")
-            except (ValueError, KeyError, TypeError):
+                if vec is not None and (d := await store.dim(key.space)) is not None and d != len(vec):
+                    raise ValueError(f"vector of {len(vec)} numbers in a space of {d}")
+            except (ValueError, KeyError, TypeError, EmbedError):
                 counts["bad"] += 1
                 return
             if now - created >= s.ttl_seconds:
