@@ -155,7 +155,8 @@ with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-s
   Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
   minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
   streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
-- `redis.yaml`: a single Redis 8 without persistence, for trying it out.
+- `redis.yaml`: a single Redis 8 without persistence or a password, for trying it out, with a NetworkPolicy that
+  lets only semcache's pods connect (the kind test checks another pod cannot).
 - `alerts.yaml`: Prometheus alerts (every upstream down, a breaker open, embedding or Redis failures, an
   unreadable keys file, breaking streams, two versions running for 30 minutes), unit-tested with `promtool` in `alerts.test.yaml`.
 - `grafana-dashboard.json`: hit rate, tokens saved, lookup and embedding latency, where questions land against the

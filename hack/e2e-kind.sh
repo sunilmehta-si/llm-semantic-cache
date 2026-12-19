@@ -72,6 +72,15 @@ done
 
 python hack/e2e_checks.py http://127.0.0.1:18780 http://127.0.0.1:18790 http://127.0.0.1:18781
 
+# The trial Redis has no password, so its NetworkPolicy lets only semcache in: semcache's own checks above went
+# through it, and a pod without semcache's label must not reach it.
+redis_image=$(sed -n 's/^ *image: \(redis:.*\)$/\1/p' deploy/redis.yaml)
+k run stranger --image="$redis_image" --restart=Never --labels=app=stranger \
+  --command -- sh -c 'timeout 10 redis-cli -h semcache-redis ping || echo unreachable'
+k wait --for=jsonpath='{.status.phase}'=Succeeded pod/stranger --timeout=90s
+[ "$(k logs stranger | tail -1)" = unreachable ] || { k logs stranger; echo "FAIL a pod without semcache's label reached Redis"; exit 1; }
+echo "ok   a pod without semcache's label cannot reach Redis"
+
 # Kubernetes gives the pods SEMCACHE_PORT, SEMCACHE_SERVICE_HOST and so on for the Service named semcache; none of
 # them may be taken for a misspelt setting.
 if k logs "${pods[0]}" | grep -q "is not a semcache setting"; then
