@@ -593,3 +593,23 @@ async def test_request_seconds_by_result_and_the_running_version():
     assert h.metric("semcache_request_seconds_sum", result="miss") >= 0.05
     assert h.metric("semcache_request_seconds_sum", result="exact") < 0.05
     assert h.metric("semcache_build_info", version=semcache.__version__) == 1
+
+
+async def test_a_body_that_is_not_json_is_counted_as_rejected_with_openais_error_type():
+    h = Harness()
+    for raw in (b"{not json", b"[1, 2]"):
+        r = await h.http.post("/v1/chat/completions", content=raw)
+        assert r.status_code == 400
+        assert r.json()["error"]["type"] == "invalid_request_error"   # what the OpenAI SDKs and clients look for
+    assert h.metric("semcache_rejected_total", reason="bad-json") == 2
+
+
+def test_the_readme_names_every_rejection_reason():
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    reasons = set(re.findall(r'm\.rejected\.labels\("([^"]+)"\)', (root / "semcache/app.py").read_text()))
+    row = next(line for line in (root / "README.md").read_text().splitlines()
+               if line.startswith("| `semcache_rejected_total"))
+    assert reasons == {"unauthorized", "too-large", "bad-json"}
+    assert all(f"`{r}`" in row for r in reasons)

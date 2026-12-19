@@ -204,7 +204,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def too_large() -> Response:
         return JSONResponse({"error": {"message": f"request body is over {s.max_body_bytes} bytes",
-                                       "type": "invalid_request"}}, status_code=413)
+                                       "type": "invalid_request_error"}}, status_code=413)
 
     async def read_body(request: Request) -> bytes | None:
         """The body, or None when it is over the limit. A declared length is checked before reading a byte; a
@@ -286,9 +286,12 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         try:
             body = json.loads(raw, parse_constant=_not_json)
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-            return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request"}}, 400)
+            m.rejected.labels("bad-json").inc()
+            return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request_error"}}, 400)
         if not isinstance(body, dict):
-            return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
+            m.rejected.labels("bad-json").inc()
+            return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request_error"}},
+                                400)
         d = await decide(body, request.headers, caller, s=s, store=store, embedder=embedder, guards=guards, m=m)
         if d.result == "bypass":
             return await forward(body, d.reason, pass_on(request))

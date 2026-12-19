@@ -74,7 +74,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            return JSONResponse({"error": {"message": "body must be a chat request", "type": "invalid_request"}},
+            return JSONResponse({"error": {"message": "body must be a chat request", "type": "invalid_request_error"}},
                                 status_code=400)
         headers = dict(request.headers)
         headers.pop("cache-control", None)
