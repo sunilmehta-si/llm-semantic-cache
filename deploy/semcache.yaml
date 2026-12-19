@@ -37,10 +37,10 @@ spec:
       labels: {app.kubernetes.io/name: semcache}
     spec:
       automountServiceAccountToken: false
-      enableServiceLinks: false
+      enableServiceLinks: false            # no host and port variables named after the namespace's Services
       # On shutdown: 5 s for the endpoint to leave every load balancer (preStop), then up to 25 s for requests in
       # flight, long streams included, to finish (--graceful-timeout), inside the 35 s Kubernetes allows.
-      terminationGracePeriodSeconds: 35    # no host and port variables named after the namespace's Services
+      terminationGracePeriodSeconds: 35
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

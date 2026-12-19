@@ -98,7 +98,8 @@ The partition is part of the scope, so a tenant's answer is never a hit, exact o
   tries again.
 - **Circuit breaker per upstream.** After `SEMCACHE_BREAKER_FAILURES` consecutive failures (connection errors,
   429, 5xx) the upstream is skipped for `SEMCACHE_BREAKER_RESET_SECONDS`, then one trial request decides whether
-  it is back. A 400 is the request's fault and is returned as is, not retried.
+  it is back; a trial whose client hung up before the answer is given up after another reset period. A 400 is the
+  request's fault and is returned as is, not retried.
 - **Fallback.** With `SEMCACHE_FALLBACK_URL` set, a failed or skipped primary is followed by the fallback, with
   the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. With every breaker open the answer is `503` with
   `Retry-After`.

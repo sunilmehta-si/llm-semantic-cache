@@ -68,6 +68,12 @@ def test_a_trial_that_never_reports_is_given_up_after_a_reset_period():
     assert b.state == "closed"
 
 
+def test_the_readme_says_a_lost_trial_is_given_up():
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    assert "a trial whose client hung up before the answer is given up after another reset period" in readme
+
+
 def test_a_success_resets_the_failure_count():
     b = CircuitBreaker(failures=3, reset_after=10, clock=Clock())
     b.failure(), b.failure(), b.success(), b.failure(), b.failure()
