@@ -376,6 +376,15 @@ async def test_a_question_with_an_image_is_not_cached():
     assert h.primary.calls == 2
 
 
+async def test_a_temperature_that_is_not_a_number_goes_to_the_model_not_a_500():
+    h = Harness()
+    msgs = [{"role": "user", "content": Q}]
+    for value, reason in ((None, "temperature"), ("hot", "invalid-temperature"), (True, "invalid-temperature")):
+        r = await h.http.post("/v1/chat/completions", json={"model": "m", "temperature": value, "messages": msgs})
+        assert r.status_code == 200 and r.headers["x-semcache-bypass"] == reason, value
+    assert h.metric("semcache_stored_total") == 0
+
+
 async def test_a_body_over_the_limit_is_refused_before_it_is_read():
     h = Harness(max_body_bytes=1000)
     r = await h.ask("x" * 2000)

@@ -13,8 +13,8 @@ client ──> semcache ──exact or close-enough match──> stored answer  
 ## How a request is answered
 
 1. **Bypass.** Tool calls, `n > 1`, `temperature` above `SEMCACHE_MAX_TEMPERATURE` (default 0, and
-   a request without `temperature` counts as OpenAI's default of 1), and `Cache-Control: no-cache` go straight to
-   the model. These answers are not repeatable, so serving a stored one would be wrong.
+   a request without `temperature`, or with `null`, counts as OpenAI's default of 1; one that is not a number is
+   `x-semcache-bypass: invalid-temperature`), and `Cache-Control: no-cache` go straight to the model. These answers are not repeatable, so serving a stored one would be wrong.
 2. **Exact match.** Same scope, same question after lower-casing and collapsing whitespace. No embedding call.
    A question sent as a list of text parts is the same question as the string; one with an image, audio or a
    file in it is not cached (`x-semcache-bypass: non-text-content`).
