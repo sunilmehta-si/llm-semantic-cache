@@ -249,6 +249,7 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
 | `semcache_upstream_requests_total{upstream,outcome}` | primary and fallback calls, errors, breaker skips |
+| `semcache_upstream_streams_total{upstream}` | streamed answers the model started; with `outcome="stream-broken"` above, the share that broke off |
 | `semcache_breaker_open{upstream}` | 1 while a breaker is open |
 | `semcache_embed_cache_total{result}` | question vectors reused from memory (`hit`) or fetched from the embedding server |
 | `semcache_embed_seconds`, `semcache_embed_errors_total{kind}` | embedding server latency, and failures by kind (`timeout`, `connect`, `status-503`, `bad-response`) |

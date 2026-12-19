@@ -175,6 +175,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         the stream finished (it is given the exception otherwise). drop_usage hides the usage event semcache asked
         for on the client's behalf."""
         hide = DropUsage() if drop_usage else None
+        m.streams.labels(st.upstream).inc()
 
         async def body():
             try:

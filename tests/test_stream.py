@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import httpx
 
@@ -215,3 +216,18 @@ async def test_an_error_body_that_breaks_off_is_a_failed_call_and_the_fallback_a
     assert seen == [("primary", "error"), ("fallback", "ok")]
     assert b1.state == "open"
     await reply.response.aclose()
+
+
+async def test_streams_are_counted_so_the_breaking_streams_alert_divides_by_streams():
+    h = Harness()
+    await h.ask(Q)                                   # a non-streamed miss: not a stream
+    await h.ask("Where is my order?", stream=True)   # a streamed miss
+    h.primary.break_after = 2
+    try:
+        await h.ask("Can I pay later?", stream=True)
+    except Exception:
+        pass
+    assert h.metric("semcache_upstream_streams_total", upstream="primary") == 2
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="stream-broken") == 1
+    alerts = (Path(__file__).resolve().parents[1] / "deploy/alerts.yaml").read_text()
+    assert "/ sum by (namespace, pod) (rate(semcache_upstream_streams_total[10m]))" in alerts

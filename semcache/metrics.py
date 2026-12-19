@@ -10,6 +10,10 @@ class Metrics:
                               registry=r)
         self.upstream = Counter("semcache_upstream_requests_total", "Calls to each upstream by outcome",
                                 ["upstream", "outcome"], registry=r)
+        self.streams = Counter("semcache_upstream_streams_total",
+                               "Streamed answers the model started sending, by upstream; stream-broken in "
+                               "semcache_upstream_requests_total counts the ones that broke off", ["upstream"],
+                               registry=r)
         self.shared = Counter("semcache_singleflight_shared_total",
                               "Misses that waited for an identical in-flight request instead of calling the model",
                               registry=r)
