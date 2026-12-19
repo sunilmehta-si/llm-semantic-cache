@@ -364,7 +364,8 @@ An embedding hardly sees the one word that changes an answer. `SEMCACHE_GUARD` t
 word checks that a semantic hit must also pass; a hit that fails one goes to the model as a miss and counts in
 `semcache_guard_refused_total{check}`. Exact hits are not checked.
 
-- `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025.
+- `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025, and
+  "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a minus).
 - `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
   apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one.
 
@@ -403,6 +404,9 @@ python -m bench.guard --pairs data/qqp.jsonl --results results/all-minilm-qqp.js
 | `numbers,negation` + order * | 80.3% | 64.3% | 49.7% | 86.3% | 73.9% | 48.1% |
 
 \* not a guard check: measured here to see whether a word check can catch reordering.
+
+These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes and minus signs;
+the two benchmarks were not run again for that.
 
 - **On real questions it helps a little and costs little.** `numbers,negation` refuses 1 in 7 (all-minilm) or 1
   in 9 (nomic-embed-text) of the hits for a different question, and under 2% of the paraphrase hits.

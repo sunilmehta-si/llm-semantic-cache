@@ -4,7 +4,8 @@ An embedding scores two questions as close when they share most of their words, 
 that change the answer: a different year or amount, or a "not". The guard compares the asked question with the
 stored one and refuses the hit when one of the checks it is given finds such a difference:
 
-  numbers    the questions do not hold the same numbers ("tax rules for 2024" / "tax rules for 2025")
+  numbers    the questions do not hold the same numbers ("tax rules for 2024" / "tax rules for 2025", "-40 degrees"
+             / "40 degrees")
   negation   one question negates and the other does not ("can I cancel" / "can I not cancel")
 
 Measured on the threshold benchmark's pairs (bench/guard.py, results/guard-*.json): on Quora Question Pairs at 0.95
@@ -17,12 +18,15 @@ import re
 CHECKS = ("numbers", "negation")
 
 NEGATIONS = frozenset({"not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "cannot", "without"})
-_TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|\d+(?:[.,]\d+)*")
+# A number keeps its minus sign when the sign stands on its own ("-40", not the hyphen in "covid-19" or "1-2"),
+# so "-40 degrees" and "40 degrees" are different numbers.
+_TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|(?<![\w.,])-\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
 
 
 # Apostrophes as phones and word processors type them: "can’t" from an iPhone keyboard was read as "can" and "t",
 # so the negation check saw no "not" in it.
-_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'"})
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'",
+                              "\u2212": "-"})   # and the typographic minus sign, for numbers
 
 
 def tokens(text: str) -> list[str]:
@@ -37,7 +41,7 @@ def tokens(text: str) -> list[str]:
 
 
 def _numbers(ts: list[str]) -> set[str]:
-    return {t.replace(",", "") for t in ts if t[0].isdigit()}
+    return {t.replace(",", "") for t in ts if t.lstrip("-")[:1].isdigit()}
 
 
 def conflict(asked: str, stored: str, checks: tuple[str, ...]) -> str | None:
