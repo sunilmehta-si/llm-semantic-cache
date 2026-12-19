@@ -86,7 +86,7 @@ whose answers must stay their own. `SEMCACHE_PARTITION` keeps them apart:
 |---|---|
 | empty (default) | every caller |
 | `caller` | requests with the same key's name (needs `SEMCACHE_API_KEYS_FILE`) |
-| `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`) |
+| `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`). Not `Authorization`, `Cookie` or another credential header: the value is stored with every answer, so semcache refuses to start; use `caller` |
 
 The partition is part of the scope, so a tenant's answer is never a hit, exact or semantic, for another tenant.
 

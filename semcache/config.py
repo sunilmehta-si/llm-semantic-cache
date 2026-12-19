@@ -80,6 +80,12 @@ class Settings:
         if self.partition == "caller" and not self.api_keys_file:
             raise ValueError("SEMCACHE_PARTITION=caller needs SEMCACHE_API_KEYS_FILE: the caller is the key's name")
         secret = {"authorization", "cookie", "proxy-authorization", "x-api-key", "api-key"}
+        header = self.partition[len("header:"):].strip().lower() if self.partition.startswith("header:") else ""
+        if header in secret:
+            # The partition is kept with every answer, in plain text: /admin/export writes it out and
+            # /admin/cache?partition= takes it, so partitioning by a credential would store the credential.
+            raise ValueError(f"SEMCACHE_PARTITION must not be the {header} header: the partition is stored with every "
+                             "answer; use SEMCACHE_PARTITION=caller to keep each key's answers apart")
         leaked = secret.intersection(forwarded_headers(self.forward_headers))
         if leaked:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
