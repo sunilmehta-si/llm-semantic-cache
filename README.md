@@ -365,7 +365,8 @@ word checks that a semantic hit must also pass; a hit that fails one goes to the
 `semcache_guard_refused_total{check}`. Exact hits are not checked.
 
 - `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025.
-- `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...).
+- `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
+  apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one.
 
 ```bash
 SEMCACHE_GUARD=numbers,negation semcache ...

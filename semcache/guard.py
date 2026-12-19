@@ -20,10 +20,15 @@ NEGATIONS = frozenset({"not", "no", "never", "none", "nobody", "nothing", "neith
 _TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|\d+(?:[.,]\d+)*")
 
 
+# Apostrophes as phones and word processors type them: "can’t" from an iPhone keyboard was read as "can" and "t",
+# so the negation check saw no "not" in it.
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'"})
+
+
 def tokens(text: str) -> list[str]:
-    """Lower-case words and numbers; "don't" is read as "do" and "not"."""
+    """Lower-case words and numbers; "don't" (and "don’t") is read as "do" and "not"."""
     out = []
-    for t in _TOKEN.findall(text.lower()):
+    for t in _TOKEN.findall(text.lower().translate(_APOSTROPHES)):
         if t.endswith("n't"):
             out += [t[:-3], "not"]
         else:
