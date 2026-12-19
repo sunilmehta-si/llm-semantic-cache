@@ -114,8 +114,17 @@ class Upstream:
                 continue
             ctype = r.headers.get("content-type", "application/json")
             if r.status_code != 200:
-                content = await r.aread()
-                await r.aclose()
+                try:
+                    content = await r.aread()
+                except httpx.HTTPError as e:   # the error body broke off: as much a failed call as a refused one
+                    t.breaker.failure()
+                    self._report(t.name, "error")
+                    msg = {"error": {"message": f"{type(e).__name__} from {t.name}", "type": "upstream_error"}}
+                    last = Reply(502, json.dumps(msg).encode(), "application/json", t.name,
+                                 time.perf_counter() - start)
+                    continue
+                finally:
+                    await r.aclose()
                 reply = Reply(r.status_code, content, ctype, t.name, time.perf_counter() - start)
                 if r.status_code in RETRYABLE:
                     t.breaker.failure()
