@@ -59,6 +59,12 @@ def storable_doc(doc) -> str | None:
     return None
 
 
+def _not_json(name: str):
+    """NaN, Infinity and -Infinity: Python's JSON reader takes them, JSON does not, and httpx refuses to send them on,
+    so a body holding one was a 500 when it was forwarded to the model."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def bearer(key: str) -> dict:
     return {"authorization": f"Bearer {key}"} if key else {}
 
@@ -278,8 +284,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             m.rejected.labels("too-large").inc()
             return too_large()
         try:
-            body = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = json.loads(raw, parse_constant=_not_json)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request"}}, 400)
         if not isinstance(body, dict):
             return JSONResponse({"error": {"message": "body must be a JSON object", "type": "invalid_request"}}, 400)
