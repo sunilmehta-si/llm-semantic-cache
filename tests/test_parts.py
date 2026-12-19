@@ -47,6 +47,20 @@ def test_breaker_states():
     assert b.state == "closed" and b.count == 0
 
 
+def test_a_trial_that_never_reports_is_given_up_after_a_reset_period():
+    clock = Clock()
+    b = CircuitBreaker(failures=1, reset_after=10, clock=clock)
+    b.failure()
+    clock.t += 10
+    assert b.allow()          # the trial; its caller is cancelled and never reports success or failure
+    clock.t += 9
+    assert not b.allow()      # still waiting on it
+    clock.t += 1
+    assert b.allow()          # given up: a new trial goes through instead of the upstream being skipped for good
+    b.success()
+    assert b.state == "closed"
+
+
 def test_a_success_resets_the_failure_count():
     b = CircuitBreaker(failures=3, reset_after=10, clock=Clock())
     b.failure(), b.failure(), b.success(), b.failure(), b.failure()
