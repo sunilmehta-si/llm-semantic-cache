@@ -49,7 +49,7 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
         return "no-cache-header"
     if body.get("tools") or body.get("functions"):
         return "tools"
-    if body.get("n", 1) != 1:
+    if body.get("n") not in (None, 1):   # null is OpenAI's default of one answer
         return "n"
     temperature = _temperature(body.get("temperature"))
     if temperature is None:

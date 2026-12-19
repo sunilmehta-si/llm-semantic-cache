@@ -22,6 +22,13 @@ def test_keys_ignore_fields_that_do_not_change_the_answer():
     assert a == b
 
 
+def test_n_null_is_one_answer_and_shares_the_key_of_n_1():
+    from semcache.keys import bypass_reason
+    assert bypass_reason(body("Q", n=None), 0.0, {}) is None
+    assert bypass_reason(body("Q", n=2), 0.0, {}) == "n"
+    assert cache_key(body("Q", n=None)) == cache_key(body("Q", n=1)) == cache_key(body("Q"))
+
+
 def test_keys_separate_scope_from_question():
     a, b = cache_key(body("Q1")), cache_key(body("Q2"))
     assert a.scope == b.scope and a.exact != b.exact
