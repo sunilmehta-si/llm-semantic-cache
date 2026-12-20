@@ -7,6 +7,7 @@ client keys: a client key can never flush the cache.
 import base64
 import hmac
 import json
+import math
 import time
 
 import numpy as np
@@ -134,6 +135,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 vec = unit(np.frombuffer(base64.b64decode(row["vector"]), dtype=np.float32)) \
                     if row.get("vector") else None
                 created, response = float(row["created"]), row["response"]
+                if not math.isfinite(created):   # json.loads takes NaN and Infinity; int(inf) was a 500 in Redis
+                    raise ValueError("created is not a time")
+                # A time ahead of this clock (another pod's, skewed) would keep the answer past the TTL.
+                created = min(created, now)
                 if not isinstance(response, dict):
                     raise ValueError("response is not an object")
                 if vec is not None and (d := await store.dim(key.space)) is not None and d != len(vec):

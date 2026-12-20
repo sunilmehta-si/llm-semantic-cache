@@ -219,3 +219,25 @@ async def test_import_skips_vectors_it_cannot_search_and_carries_on(store_kind):
     assert r.json() == {"imported": 2, "expired": 0, "bad": 3}
     found, sim = await h.store.search("s", np.asarray([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
     assert found.question == "q" and abs(sim - 1.0) < 1e-6
+
+
+async def test_import_refuses_a_time_that_is_not_finite_and_caps_one_in_the_future(store_kind):
+    """json.loads takes NaN and Infinity: an Infinity created time was a 500 halfway through a Redis import
+    (int(inf)), and NaN was stored as an answer that is never live. A time ahead of this pod's clock (another
+    pod's clock, skewed) kept the answer past the TTL and showed a negative age."""
+    import json
+    h = Harness(store_kind, admin_token="admin-secret", ttl_seconds=3600)
+    h.store.clock = h.clock
+    row = {"space": "s", "question": "q", "response": {"choices": []}, "model": "m", "partition": "", "vector": None}
+    lines = [json.dumps({**row, "exact": "a" * 64}) [:-1] + ', "created": Infinity}',
+             json.dumps({**row, "exact": "b" * 64})[:-1] + ', "created": NaN}',
+             json.dumps({**row, "exact": "c" * 64, "created": h.clock.t + 86400}),
+             json.dumps({**row, "exact": "d" * 64, "created": h.clock.t})]
+    r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
+    assert r.json() == {"imported": 2, "expired": 0, "bad": 2}
+    assert (await h.store.get("c" * 64)).created == h.clock.t
+    if store_kind == "redis":
+        assert await h.store.r.ttl(h.store._ek("c" * 64)) <= 3600
+    else:
+        h.clock.t += 3601
+        assert await h.store.get("c" * 64) is None
