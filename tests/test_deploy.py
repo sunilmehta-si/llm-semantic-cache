@@ -31,6 +31,16 @@ def test_probes_point_at_real_paths():
         assert probe in paths
 
 
+async def test_a_store_outage_does_not_make_every_replica_unready():
+    # semcache fails open: with the store down it still answers through the model. A readiness probe on a path
+    # that checks the store would take every replica out of the Service at once.
+    from tests.test_proxy import BrokenStore, with_store
+    readiness = re.search(r"readinessProbe:\s*httpGet: \{path: (\S+),", SEMCACHE).group(1)
+    h = with_store(BrokenStore())
+    assert (await h.http.get(readiness)).status_code == 200
+    assert (await h.ask("What is the refund window?")).status_code == 200
+
+
 def test_the_key_file_is_mounted_as_a_directory_so_rotation_reaches_the_pod():
     keys_file = re.search(r"SEMCACHE_API_KEYS_FILE: (\S+)", SEMCACHE).group(1)
     mount = re.search(r"\{name: keys, mountPath: (\S+),", SEMCACHE).group(1)

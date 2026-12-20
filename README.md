@@ -106,7 +106,8 @@ The partition is part of the scope, so a tenant's answer is never a hit, exact o
 - **Fail open.** If the embedding server is down, requests go to the model as if the cache were not there
   (`x-semcache-bypass: embed-error`). The same holds for the store: with Redis unreachable a request is answered
   by the model (`x-semcache-bypass: store-error`, `semcache_store_errors_total{op}`), and an answer that cannot
-  be written is still returned. `/readyz` reports the store as down so the outage is visible.
+  be written is still returned. `/readyz` reports the store as down so the outage is visible; the Kubernetes
+  readiness probe is on `/healthz`, so a Redis outage does not take every replica out of the Service.
 - **Bounded request bodies.** A body over `SEMCACHE_MAX_BODY_BYTES` (4 MiB) is refused with `413` before it is
   parsed; a declared length is checked before reading, a chunked body is read only up to the limit.
 - **One embedding per question.** The vectors of the last `SEMCACHE_EMBED_CACHE_SIZE` (10,000) questions are
@@ -154,7 +155,7 @@ with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-s
 
 - `semcache.yaml`: two replicas sharing Redis, settings in a ConfigMap, the admin token and API keys from a
   Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
-  minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
+  minute, and semcache re-reads it), probes on `/healthz` (not the store: see Fail open), a 5 s preStop and a 25 s drain for
   streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
 - `redis.yaml`: a single Redis 8 without persistence or a password, for trying it out, with a NetworkPolicy that
   lets only semcache's pods connect (the kind test checks another pod cannot).
