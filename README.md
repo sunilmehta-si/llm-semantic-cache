@@ -188,7 +188,7 @@ Every setting is an environment variable. `semcache config` prints the ones in f
 
 | Variable | Default | |
 |---|---|---|
-| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway |
+| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway; without `/v1`, which semcache adds |
 | `SEMCACHE_UPSTREAM_API_KEY` | (none) | bearer token sent to it |
 | `SEMCACHE_FALLBACK_URL` | (empty) | a second server, tried when the first fails or its breaker is open |
 | `SEMCACHE_FALLBACK_MODEL` | (empty) | model name sent to the fallback; empty keeps the request's |

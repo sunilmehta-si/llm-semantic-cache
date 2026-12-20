@@ -43,11 +43,11 @@ def test_config_hides_a_password_written_into_a_url():
     # how many set it; the URL itself was printed as is.
     from semcache.config import Settings
     code, out = run({"SEMCACHE_REDIS_URL": "redis://default:hunter2-secret@redis:6379/0",
-                     "SEMCACHE_UPSTREAM_URL": "https://bob:pa55@gateway.example/v1"})
+                     "SEMCACHE_UPSTREAM_URL": "https://bob:pa55@gateway.example/openai"})
     assert code == 0 and "hunter2-secret" not in out and "pa55" not in out
     shown = json.loads(out)
     assert shown["redis_url"] == "redis://default:(set)@redis:6379/0"
-    assert shown["upstream_url"] == "https://bob:(set)@gateway.example/v1"
+    assert shown["upstream_url"] == "https://bob:(set)@gateway.example/openai"
     assert "hunter2-secret" not in repr(Settings.from_env({"SEMCACHE_REDIS_URL": "redis://:hunter2-secret@r:6379"}))
 
 

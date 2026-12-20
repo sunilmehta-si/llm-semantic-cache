@@ -116,6 +116,10 @@ class Settings:
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
                 raise ValueError(f"SEMCACHE_{name.upper()} must start with http:// or https://, got {url!r}")
+            if urlsplit(url).path.rstrip("/").lower().endswith("/v1"):
+                # an OpenAI SDK's base URL; semcache adds /v1/... itself, and every call would go to /v1/v1/...
+                raise ValueError(f"SEMCACHE_{name.upper()} must not end in /v1: semcache adds /v1/chat/completions "
+                                 f"and /v1/embeddings itself, got {hide_password(url)!r}")
 
 
 # Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called

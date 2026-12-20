@@ -123,6 +123,11 @@ def test_settings_from_env():
     ({"SEMCACHE_MAX_TEMPERATURE": "-0.1"}, "SEMCACHE_MAX_TEMPERATURE must be 0 or more"),
     ({"SEMCACHE_UPSTREAM_URL": "localhost:8000"}, "SEMCACHE_UPSTREAM_URL must start with http:// or https://"),
     ({"SEMCACHE_THRESHOLD": "high"}, "SEMCACHE_THRESHOLD must be a number, got 'high'"),
+    # the OpenAI SDKs' base URL ends in /v1; semcache adds /v1/chat/completions itself, so every call went to
+    # /v1/v1/chat/completions and the model server answered 404
+    ({"SEMCACHE_UPSTREAM_URL": "http://vllm:8000/v1"}, "SEMCACHE_UPSTREAM_URL must not end in /v1"),
+    ({"SEMCACHE_EMBED_URL": "http://embed:8000/v1/"}, "SEMCACHE_EMBED_URL must not end in /v1"),
+    ({"SEMCACHE_FALLBACK_URL": "https://api.example.com/V1"}, "SEMCACHE_FALLBACK_URL must not end in /v1"),
     ({"SEMCACHE_FALLBACK_MODEL": "qwen3-1.7b"}, "SEMCACHE_FALLBACK_MODEL is set but SEMCACHE_FALLBACK_URL is not"),
     ({"SEMCACHE_FALLBACK_API_KEY": "k"}, "SEMCACHE_FALLBACK_API_KEY is set but SEMCACHE_FALLBACK_URL is not"),
 ])
