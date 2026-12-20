@@ -127,11 +127,23 @@ class MemoryStore:
             if rows is None:
                 rows = self.scopes[key.space] = _Rows(len(v))
             rows.add(key.exact, v)
+        self._expire()
         while len(self.entries) > self.max_entries:
             self._drop(next(iter(self.entries)))
 
+    def _expire(self):
+        """Let go of expired answers from the oldest end, so one is not held, vector and all, until it is asked for
+        again or SEMCACHE_MAX_ENTRIES pushes it out."""
+        while self.entries:
+            k, e = next(iter(self.entries.items()))
+            if self._live(e):
+                break
+            self._drop(k)
+
     async def size(self) -> int:
-        return len(self.entries)
+        """Answers held and still live (an imported answer that expired out of order is not counted either)."""
+        self._expire()
+        return sum(1 for e in self.entries.values() if self._live(e))
 
     async def dim(self, scope: str) -> int | None:
         """The length of the vectors searched in a scope, None while it holds none."""

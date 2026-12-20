@@ -382,3 +382,21 @@ def test_rows_grow_and_compact():
     assert m[0, 1] == 21.0 and keys[0] == "k21"
     r.remove("missing")                                  # not there: nothing happens
     assert len(r) == 19
+
+
+async def test_the_memory_store_lets_go_of_expired_answers_and_does_not_count_them():
+    """An expired answer stayed in memory, its vector in the scope's matrix, until it was asked for again or
+    SEMCACHE_MAX_ENTRIES pushed it out, and semcache_entries and /admin/stats counted it as held: after a quiet hour
+    the gauge still showed every answer of the hour before."""
+    from semcache.keys import CacheKey
+    from semcache.store import MemoryStore
+    clock = Clock()
+    store = MemoryStore(ttl=60, max_entries=1000, clock=clock)
+    for i in range(3):
+        await store.put(CacheKey(scope="s", exact=f"old{i}", question=f"q{i}"), unit([1.0, float(i)]), {"i": i})
+    assert await store.size() == 3
+    clock.t += 61
+    assert await store.size() == 0
+    await store.put(CacheKey(scope="t", exact="new", question="n"), unit([0.0, 1.0]), {"i": 9})
+    assert list(store.entries) == ["new"] and list(store.vectors) == ["new"] and list(store.scopes) == ["t"]
+    assert await store.size() == 1
