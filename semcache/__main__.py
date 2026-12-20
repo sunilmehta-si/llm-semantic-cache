@@ -9,6 +9,7 @@ semcache/config.py).
 """
 import argparse
 import json
+import math
 import sys
 from dataclasses import asdict
 
@@ -39,6 +40,27 @@ def show_config(env=None, out=sys.stdout) -> int:
     return code
 
 
+def _port(raw: str) -> int:
+    """A TCP port: one outside 1-65535 got as far as the socket and ended in a traceback."""
+    try:
+        n = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a whole number, got {raw}") from None
+    if not 1 <= n <= 65535:
+        raise argparse.ArgumentTypeError(f"must be 1 to 65535, got {raw}")
+    return n
+
+
+def _seconds(raw: str) -> float:
+    try:
+        v = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a number of seconds, got {raw}") from None
+    if not math.isfinite(v) or v < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {raw}")
+    return v
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["config"]:
@@ -52,8 +74,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="semcache", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8080)
-    p.add_argument("--graceful-timeout", type=float, default=25.0,
+    p.add_argument("--port", type=_port, default=8080)
+    p.add_argument("--graceful-timeout", type=_seconds, default=25.0,
                    help="on SIGTERM, seconds to let requests in flight (streams included) finish (default 25)")
     a = p.parse_args(argv)
     import logging
