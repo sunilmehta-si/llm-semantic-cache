@@ -199,24 +199,33 @@ class RedisStore:
     async def get(self, exact: str) -> Entry | None:
         return self._entry(await self.r.get(self._ek(exact)))
 
+    SEARCH_COUNT, SEARCH_ROUNDS = 5, 8
+
     async def search(self, scope: str, vec: np.ndarray) -> tuple[Entry, float] | None:
-        try:
-            res = await self.r.execute_command("VSIM", self._vk(scope), "FP32", vec.astype(np.float32).tobytes(),
-                                               "WITHSCORES", "COUNT", 5)
-        except Exception as e:  # the set does not exist yet
-            if "key does not exist" in str(e).lower() or "no such key" in str(e).lower():
+        """The closest live answer. An answer's string expires but its vector stays, so the closest few can all be
+        dead: they are removed and the search runs again (a few rounds at most), instead of reporting no answer
+        while a live one sits just behind them."""
+        blob = vec.astype(np.float32).tobytes()
+        for _ in range(self.SEARCH_ROUNDS):
+            try:
+                res = await self.r.execute_command("VSIM", self._vk(scope), "FP32", blob, "WITHSCORES", "COUNT",
+                                                   self.SEARCH_COUNT)
+            except Exception as e:  # the set does not exist yet
+                if "key does not exist" in str(e).lower() or "no such key" in str(e).lower():
+                    return None
+                raise
+            if not res:
                 return None
-            raise
-        if not res:
-            return None
-        pairs = res.items() if isinstance(res, dict) else zip(res[::2], res[1::2], strict=True)
-        for elem, score in pairs:
-            elem = elem.decode() if isinstance(elem, bytes) else elem
-            e = await self.get(elem)
-            if e is None:
-                await self.r.execute_command("VREM", self._vk(scope), elem)
-                continue
-            return e, 2.0 * float(score) - 1.0  # VSIM scores are (1 + cosine) / 2
+            pairs = list(res.items() if isinstance(res, dict) else zip(res[::2], res[1::2], strict=True))
+            for elem, score in pairs:
+                elem = elem.decode() if isinstance(elem, bytes) else elem
+                e = await self.get(elem)
+                if e is None:
+                    await self.r.execute_command("VREM", self._vk(scope), elem)
+                    continue
+                return e, 2.0 * float(score) - 1.0  # VSIM scores are (1 + cosine) / 2
+            if len(pairs) < self.SEARCH_COUNT:
+                return None                         # every vector in the set was dead
         return None
 
     async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):

@@ -405,3 +405,38 @@ async def test_the_memory_store_lets_go_of_expired_answers_and_does_not_count_th
     await store.put(CacheKey(scope="t", exact="new", question="n"), unit([0.0, 1.0]), {"i": 9})
     assert list(store.entries) == ["new"] and list(store.vectors) == ["new"] and list(store.scopes) == ["t"]
     assert await store.size() == 1
+
+
+async def test_a_vector_set_search_looks_past_answers_that_expired():
+    """Redis expires an answer's string but not its vector, so VSIM's closest five can all be dead. The search
+    removed them and returned nothing, though a live answer above the threshold sat just behind them: a miss, and
+    a model call, for every such request until the dead were gone."""
+    import json
+
+    from semcache.store import RedisStore
+
+    class VectorSetOnly:
+        """Just enough of a Redis 8 client: VSIM over a fixed ranking, VREM, GET."""
+
+        def __init__(self, ranked, live):
+            self.ranked, self.strings = list(ranked), {f"p:e:{k}": json.dumps(v) for k, v in live.items()}
+
+        async def execute_command(self, cmd, key, *args):
+            if cmd == "VSIM":
+                count = args[args.index("COUNT") + 1]
+                return [x for pair in self.ranked[:count] for x in pair]
+            if cmd == "VREM":
+                self.ranked = [p for p in self.ranked if p[0].decode() != args[0]]
+                return 1
+            raise AssertionError(cmd)
+
+        async def get(self, k):
+            return self.strings.get(k)
+
+    doc = {"scope": "s", "question": "q-live", "response": {"ok": 1}, "created": 1000.0}
+    ranked = [(f"dead{i}".encode(), 0.99 - i / 1000) for i in range(7)] + [(b"live", 0.985)]
+    store = RedisStore(VectorSetOnly(ranked, {"live": doc}), ttl=3600, prefix="p")
+    found = await store.search("s", np.zeros(4, dtype=np.float32))
+    assert found is not None and found[0].question == "q-live"
+    assert found[1] == pytest.approx(2 * 0.985 - 1)
+    assert [e for e, _ in store.r.ranked] == [b"live"]          # the dead were removed on the way
