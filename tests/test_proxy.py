@@ -151,6 +151,29 @@ async def test_fifty_identical_misses_at_once_make_one_model_call(store_kind):
     assert h.app.state.flight.in_flight() == 0
 
 
+async def test_fifty_identical_misses_at_once_embed_the_question_once():
+    """Single-flight shares the model call, but each of the 50 had already sent the question to the embedding
+    server: the vectors cache only helps once a vector is in it."""
+    h = Harness()
+    h.embedder.delay = 0.05
+    rs = await asyncio.gather(*(h.ask(Q) for _ in range(50)))
+    assert {r.status_code for r in rs} == {200}
+    assert h.embedder.calls == 1 and h.primary.calls == 1
+    assert h.metric("semcache_embed_cache_total", result="miss") == 1
+    assert h.metric("semcache_embed_cache_total", result="hit") == 49
+
+
+async def test_an_embedding_failure_is_shared_by_those_waiting_and_not_remembered():
+    h = Harness()
+    h.embedder.delay, h.embedder.fail = 0.05, True
+    rs = await asyncio.gather(*(h.ask(Q) for _ in range(5)))
+    assert {r.headers["x-semcache-bypass"] for r in rs} == {"embed-error"}
+    assert h.embedder.calls == 1
+    h.embedder.fail = False
+    assert (await h.ask(Q)).headers["x-semcache"] == "miss"    # the failure was not kept: embedded again
+    assert h.embedder.calls == 2
+
+
 async def test_a_failed_call_is_shared_too_and_the_next_request_tries_again():
     h = Harness()
     h.primary.delay, h.primary.status = 0.05, 500

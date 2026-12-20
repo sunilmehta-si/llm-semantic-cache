@@ -112,7 +112,8 @@ The partition is part of the scope, so a tenant's answer is never a hit, exact o
   parsed; a declared length is checked before reading, a chunked body is read only up to the limit.
 - **One embedding per question.** The vectors of the last `SEMCACHE_EMBED_CACHE_SIZE` (10,000) questions are
   kept, so a question that misses again (under another system prompt, for another tenant, after an answer that
-  could not be stored) is not sent to the embedding server again. A failed embedding is not remembered.
+  could not be stored) is not sent to the embedding server again, and identical questions that miss at the same
+  time share one embedding call. A failed embedding is not remembered.
 - **No event-loop stalls.** In the memory store, searching a scope with more than 2,000 entries runs on a worker
   thread, so one big similarity search does not hold up every other request.
 
