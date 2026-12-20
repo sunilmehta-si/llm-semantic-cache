@@ -38,7 +38,7 @@ PANELS = [
     panel(3, "stat", "Breakers open", [(f"sum({m('semcache_breaker_open')})", "")], 12, 0, 6, 4, "short",
           "Upstreams whose circuit breaker is open, summed over pods."),
     panel(4, "stat", "Answers held", [(f"sum({m('semcache_entries')})", "")], 18, 0, 6, 4, "short",
-          "Memory store only; for Redis see GET /admin/stats."),
+          "Memory store only: with Redis there is no data; GET /admin/stats counts its answers."),
     panel(5, "timeseries", "Requests by result", [(rate("semcache_requests_total", "result"), "{{result}}")],
           0, 4, 12, 8, "reqps"),
     panel(6, "timeseries", "Bypasses by reason", [(rate("semcache_bypass_total", "reason"), "{{reason}}")],

@@ -261,6 +261,15 @@ async def test_health_readiness_and_metrics():
     assert "semcache_entries 1.0" in text
 
 
+async def test_answers_held_is_not_exported_as_zero_for_a_shared_store():
+    """semcache_entries is set from the memory store only. With Redis (deploy/semcache.yaml's store) it was exported
+    as 0 on every pod, and the dashboard's Answers held panel showed 0 answers held for a full cache."""
+    h = with_store(BrokenStore())
+    text = (await h.http.get("/metrics")).text
+    assert "semcache_entries" not in text
+    assert "semcache_requests_total" in text or "semcache_build_info" in text
+
+
 async def test_an_answer_that_calls_a_tool_is_not_stored():
     h = Harness()
     doc = completion()
