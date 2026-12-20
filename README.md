@@ -195,7 +195,7 @@ Every setting is an environment variable. `semcache config` prints the ones in f
 | `SEMCACHE_UPSTREAM_TIMEOUT` | `120.0` | seconds to wait for a model server |
 | `SEMCACHE_BREAKER_FAILURES` | `5` | consecutive failures that open a breaker |
 | `SEMCACHE_BREAKER_RESET_SECONDS` | `30.0` | how long an open breaker skips its server before one trial request |
-| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials) |
+| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials, nor headers semcache writes itself: `Content-Length`, `Host`, `Accept-Encoding`, ...) |
 | `SEMCACHE_STREAM_USAGE` | `true` | ask for usage on streamed misses, so saved tokens are counted |
 
 **Matching**

@@ -90,6 +90,15 @@ class Settings:
         if leaked:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
                              "called with semcache's own key (SEMCACHE_UPSTREAM_API_KEY)")
+        # Headers semcache writes for the body it sends (the fallback's model name and stream_options can change
+        # it): httpx keeps a header it is given over its own, so a client's Content-Length was the wrong length for
+        # the body sent, a Host header named the client's host, and an Accept-Encoding the model honoured.
+        framing = {"content-length", "transfer-encoding", "content-type", "content-encoding", "host", "connection",
+                   "keep-alive", "te", "upgrade", "expect", "accept-encoding"}
+        clash = framing.intersection(forwarded_headers(self.forward_headers))
+        if clash:
+            raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(clash))}: semcache "
+                             "writes it for the request it sends")
         for name in ("fallback_model", "fallback_api_key"):
             if getattr(self, name) and not self.fallback_url:
                 # set for a fallback that does not exist: likely SEMCACHE_FALLBACK_URL was left out or misspelt,

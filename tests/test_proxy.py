@@ -435,6 +435,16 @@ def test_forwarding_a_credential_is_refused():
         Settings.from_env({"SEMCACHE_FORWARD_HEADERS": "x-request-id, Authorization"})
 
 
+@pytest.mark.parametrize("header", ["Content-Length", "host", "transfer-encoding", "accept-encoding", "connection",
+                                    "content-type"])
+def test_forwarding_a_header_semcache_writes_itself_is_refused(header):
+    # semcache sends its own body (the fallback's model, stream_options added), so a client's Content-Length was the
+    # wrong length; httpx keeps a header it is given over the one it would set.
+    from semcache.config import Settings
+    with pytest.raises(ValueError, match=f"must not pass on {header.lower()}"):
+        Settings.from_env({"SEMCACHE_FORWARD_HEADERS": f"x-request-id,{header}"})
+
+
 async def test_a_question_asked_again_after_a_miss_is_embedded_once():
     from tests.conftest import completion
     h = Harness()
