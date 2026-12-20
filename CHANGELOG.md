@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+Fixes since 0.3.1, each with a test that fails without it.
+
+### Fixed
+
+- **A Redis outage took every replica out of the Service.** `deploy/semcache.yaml` probed readiness on `/readyz`,
+  which fails while the store is down, though semcache answers without it. Readiness is now on `/healthz`.
+- **A stream a gateway compressed reached the client as gzip bytes** with no Content-Encoding, and was never stored.
+  Streams are now passed on decoded.
+- **`SEMCACHE_FORWARD_HEADERS` took headers semcache writes itself**: a client's Content-Length was sent with
+  semcache's body, Host named the client's host. Content-Length, Host, Accept-Encoding and the like are refused.
+- **A number setting of `nan` or `inf` was accepted**: `SEMCACHE_MAX_TEMPERATURE=nan` cached sampled answers.
+- **`semcache config` printed a password written into `SEMCACHE_REDIS_URL`**; so did the settings' repr.
+- **A URL ending in `/v1`** (an OpenAI SDK base URL) sent every call to `/v1/v1/...`; it is refused at start-up.
+- **Import**: an Infinity or NaN time was a 500 halfway or an answer never live; a time in the future kept an
+  answer past the TTL; a question that was not text broke a later request's guard check with a 500.
+- **The memory store held expired answers** until asked again or pushed out, and counted them in
+  `semcache_entries` and `/admin/stats`.
+- **`semcache_entries` read 0 on every pod with Redis**; it is no longer exported for a shared store.
+- **A Redis search reported no answer when its closest five had expired**, though a live one sat behind them.
+- **`semcache serve --port 70000`** ended in a traceback; a bad port or drain time is now one line.
+- From the round before: the breaker's lost trial, a cut-off error body on a stream, bad temperatures, NaN in a
+  body, the guard's curly apostrophes and minus signs, import vectors, credential partitions, fallback settings
+  without a fallback, the Breaking-streams alert, and a NetworkPolicy for the trial Redis.
+
+### Added
+
+- **Identical questions that miss at the same time share one embedding call**, as they share one model call.
+- The README says a `header:` partition protects tenants only behind a gateway that sets the header.
+
 ## [0.3.1] - 2026-12-15
 
 Observability: a Grafana dashboard, and the metrics to see what a hit saves and which version is running.
