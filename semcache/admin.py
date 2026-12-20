@@ -128,6 +128,12 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 return
             try:
                 row = json.loads(line)
+                # Text where text is compared: a question that is not would reach the guard on a later request (a
+                # 500 for a user), and a model or partition that is not could never be removed by ?model= or
+                # ?partition=.
+                if not all(isinstance(row.get(f, ""), str) for f in ("exact", "space", "question", "model",
+                                                                      "partition")) or not row["exact"]:
+                    raise ValueError("a field that must be text is not")
                 key = CacheKey(scope=row["space"], exact=row["exact"], question=row["question"], space=row["space"],
                                model=row.get("model", ""), partition=row.get("partition", ""))
                 # Unit length again: a dot product is compared with the threshold as a cosine, and a vector twice as

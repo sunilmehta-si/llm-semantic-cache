@@ -241,3 +241,24 @@ async def test_import_refuses_a_time_that_is_not_finite_and_caps_one_in_the_futu
     else:
         h.clock.t += 3601
         assert await h.store.get("c" * 64) is None
+
+
+async def test_import_refuses_fields_of_the_wrong_type():
+    """A question that is not text was stored, and the first request it was a semantic hit for went through the
+    guard with it: a 500 for a user, long after the import. A partition or model that is not text could never be
+    removed by ?partition= or ?model=, which compare text."""
+    import json
+    h = Harness(admin_token="admin-secret", guard="numbers")
+    h.store.clock = h.clock
+    src = Harness(admin_token="admin-secret")
+    src.embedder.set(Q, 0.0)
+    await src.ask(Q)
+    good = json.loads((await src.http.get("/admin/export", headers=ADMIN)).text.splitlines()[0])
+    good["created"] = h.clock.t
+    lines = [json.dumps({**good, "question": 123}), json.dumps({**good, "partition": 7}),
+             json.dumps({**good, "model": ["m"]}), json.dumps({**good, "exact": None}),
+             json.dumps({**good, "space": {}})]
+    r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
+    assert r.json() == {"imported": 0, "expired": 0, "bad": 5}
+    h.embedder.set("What is the return window for 2 items?", 5.0)
+    assert (await h.ask("What is the return window for 2 items?")).status_code == 200
