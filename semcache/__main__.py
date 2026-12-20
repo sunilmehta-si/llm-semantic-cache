@@ -17,13 +17,13 @@ SECRETS = ("upstream_api_key", "fallback_api_key", "embed_api_key", "admin_token
 
 def show_config(env=None, out=sys.stdout) -> int:
     from .auth import ApiKeys, KeyFileError
-    from .config import Settings, unknown_variables
+    from .config import Settings, hide_password, unknown_variables
     try:
         s = Settings.from_env(env)
     except ValueError as e:
         print(f"error: {e}", file=out)
         return 1
-    shown = asdict(s)
+    shown = {k: hide_password(v) for k, v in asdict(s).items()}
     for name in SECRETS:
         shown[name] = "(set)" if shown[name] else ""
     print(json.dumps(shown, indent=2), file=out)

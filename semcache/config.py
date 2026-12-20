@@ -3,6 +3,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field, fields
+from urllib.parse import urlsplit, urlunsplit
 
 from .guard import parse as parse_guard
 
@@ -42,6 +43,11 @@ class Settings:
     max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0
+
+    def __repr__(self) -> str:
+        # Secrets are left out (repr=False); a password written into a URL is hidden, so neither reaches a log.
+        shown = ", ".join(f"{f.name}={hide_password(getattr(self, f.name))!r}" for f in fields(self) if f.repr)
+        return f"Settings({shown})"
 
     @classmethod
     def from_env(cls, env=None) -> "Settings":
@@ -127,6 +133,19 @@ def unknown_variables(env=None) -> list[str]:
     known = {"SEMCACHE_" + f.name.upper() for f in fields(Settings)}
     return sorted(k for k in env if k.startswith("SEMCACHE_") and k not in known
                   and not k.startswith("SEMCACHE_TEST_") and not _SERVICE_LINKS.match(k))
+
+
+def hide_password(value):
+    """A URL with its password, if it has one, shown as (set): redis-py reads the password from
+    redis://user:PASSWORD@host, and that is how many write it. Anything else is returned as it is."""
+    if not isinstance(value, str) or "@" not in value or "://" not in value:
+        return value
+    parts = urlsplit(value)
+    if parts.password is None:
+        return value
+    user = parts.username or ""
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=f"{user}:(set)@{host}"))
 
 
 def forwarded_headers(value: str) -> tuple[str, ...]:

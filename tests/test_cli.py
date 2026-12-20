@@ -38,6 +38,19 @@ def test_a_number_setting_must_be_finite():
                 Settings.from_env({name: raw})
 
 
+def test_config_hides_a_password_written_into_a_url():
+    # redis-py reads the password from the URL (redis://:PASSWORD@host or redis://user:PASSWORD@host), and that is
+    # how many set it; the URL itself was printed as is.
+    from semcache.config import Settings
+    code, out = run({"SEMCACHE_REDIS_URL": "redis://default:hunter2-secret@redis:6379/0",
+                     "SEMCACHE_UPSTREAM_URL": "https://bob:pa55@gateway.example/v1"})
+    assert code == 0 and "hunter2-secret" not in out and "pa55" not in out
+    shown = json.loads(out)
+    assert shown["redis_url"] == "redis://default:(set)@redis:6379/0"
+    assert shown["upstream_url"] == "https://bob:(set)@gateway.example/v1"
+    assert "hunter2-secret" not in repr(Settings.from_env({"SEMCACHE_REDIS_URL": "redis://:hunter2-secret@r:6379"}))
+
+
 def test_config_checks_the_keys_file(tmp_path):
     good, bad = tmp_path / "good", tmp_path / "bad"
     good.write_text("a:sk-1\nb:sk-2\n")
