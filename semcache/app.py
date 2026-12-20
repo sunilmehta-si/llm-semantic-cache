@@ -113,6 +113,10 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     if upstream.on_result is None:
         upstream.on_result = lambda name, outcome: m.upstream.labels(name, outcome).inc()
     flight = SingleFlight()
+    if not isinstance(store, MemoryStore):
+        # Only the memory store can count its answers cheaply; for a shared store the gauge would read 0 on every
+        # pod (and "Answers held: 0" on the dashboard). /admin/stats counts a shared store's answers.
+        m.registry.unregister(m.entries)
     passed_on = forwarded_headers(s.forward_headers)
     keys = (ApiKeys(s.api_keys_file, on_reload=lambda outcome: m.key_reloads.labels(outcome).inc())
             if s.api_keys_file else None)

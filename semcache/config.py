@@ -1,7 +1,9 @@
 """Settings, read from SEMCACHE_* environment variables."""
+import math
 import os
 import re
 from dataclasses import dataclass, field, fields
+from urllib.parse import urlsplit, urlunsplit
 
 from .guard import parse as parse_guard
 
@@ -41,6 +43,11 @@ class Settings:
     max_body_bytes: int = 4 * 1024 * 1024          # larger request bodies are refused with 413 before parsing
     upstream_timeout: float = 120.0
     embed_timeout: float = 2.0
+
+    def __repr__(self) -> str:
+        # Secrets are left out (repr=False); a password written into a URL is hidden, so neither reaches a log.
+        shown = ", ".join(f"{f.name}={hide_password(getattr(self, f.name))!r}" for f in fields(self) if f.repr)
+        return f"Settings({shown})"
 
     @classmethod
     def from_env(cls, env=None) -> "Settings":
@@ -90,6 +97,15 @@ class Settings:
         if leaked:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(leaked))}: the model is "
                              "called with semcache's own key (SEMCACHE_UPSTREAM_API_KEY)")
+        # Headers semcache writes for the body it sends (the fallback's model name and stream_options can change
+        # it): httpx keeps a header it is given over its own, so a client's Content-Length was the wrong length for
+        # the body sent, a Host header named the client's host, and an Accept-Encoding the model honoured.
+        framing = {"content-length", "transfer-encoding", "content-type", "content-encoding", "host", "connection",
+                   "keep-alive", "te", "upgrade", "expect", "accept-encoding"}
+        clash = framing.intersection(forwarded_headers(self.forward_headers))
+        if clash:
+            raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(clash))}: semcache "
+                             "writes it for the request it sends")
         for name in ("fallback_model", "fallback_api_key"):
             if getattr(self, name) and not self.fallback_url:
                 # set for a fallback that does not exist: likely SEMCACHE_FALLBACK_URL was left out or misspelt,
@@ -100,6 +116,10 @@ class Settings:
             url = getattr(self, name)
             if url and not url.startswith(("http://", "https://")):
                 raise ValueError(f"SEMCACHE_{name.upper()} must start with http:// or https://, got {url!r}")
+            if urlsplit(url).path.rstrip("/").lower().endswith("/v1"):
+                # an OpenAI SDK's base URL; semcache adds /v1/... itself, and every call would go to /v1/v1/...
+                raise ValueError(f"SEMCACHE_{name.upper()} must not end in /v1: semcache adds /v1/chat/completions "
+                                 f"and /v1/embeddings itself, got {hide_password(url)!r}")
 
 
 # Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called
@@ -119,6 +139,19 @@ def unknown_variables(env=None) -> list[str]:
                   and not k.startswith("SEMCACHE_TEST_") and not _SERVICE_LINKS.match(k))
 
 
+def hide_password(value):
+    """A URL with its password, if it has one, shown as (set): redis-py reads the password from
+    redis://user:PASSWORD@host, and that is how many write it. Anything else is returned as it is."""
+    if not isinstance(value, str) or "@" not in value or "://" not in value:
+        return value
+    parts = urlsplit(value)
+    if parts.password is None:
+        return value
+    user = parts.username or ""
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=f"{user}:(set)@{host}"))
+
+
 def forwarded_headers(value: str) -> tuple[str, ...]:
     return tuple(h.strip().lower() for h in value.split(",") if h.strip())
 
@@ -134,4 +167,9 @@ def _parse(kind, raw: str):
         if v in ("0", "false", "no", "off", ""):
             return False
         raise ValueError(raw)
+    if kind is float:
+        v = float(raw.strip())
+        if not math.isfinite(v):   # nan compares false with everything, so it slipped past every range check
+            raise ValueError(raw)
+        return v
     return kind(raw.strip()) if kind is not str else raw

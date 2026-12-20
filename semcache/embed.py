@@ -1,4 +1,5 @@
 """Turning a question into a unit-length vector, through any server that speaks POST /v1/embeddings."""
+import asyncio
 import time
 from collections import OrderedDict
 
@@ -70,6 +71,7 @@ class CachedEmbedder:
     def __init__(self, inner, size: int, on_result=None):
         self.inner, self.size, self.on_result = inner, size, on_result
         self.vectors: OrderedDict[str, np.ndarray] = OrderedDict()
+        self.pending: dict[str, asyncio.Task] = {}   # texts being embedded now, so identical misses share one call
 
     def _report(self, result: str):
         if self.on_result is not None:
@@ -81,12 +83,30 @@ class CachedEmbedder:
             self.vectors.move_to_end(text)
             self._report("hit")
             return v
-        v = await self.inner.embed(text)
+        task = self.pending.get(text)
+        if task is not None:   # the same text is being embedded for another request: wait for that call
+            v = await asyncio.shield(task)
+            self._report("hit")
+            return v
+        task = self.pending[text] = asyncio.ensure_future(self._embed(text))
+        # retrieved, so a failure every waiter stopped waiting for does not log "never retrieved"
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        v = await asyncio.shield(task)
+        self._report("miss")
+        return v
+
+    async def _embed(self, text: str) -> np.ndarray:
+        """One call to the embedding server, as its own task: a caller that disconnects does not cancel the vector
+        the others wait for. A failure is shared by those waiting and not remembered."""
+        try:
+            v = await self.inner.embed(text)
+        finally:
+            if self.pending.get(text) is asyncio.current_task():
+                del self.pending[text]
         v.setflags(write=False)
         self.vectors[text] = v
         while len(self.vectors) > self.size:
             self.vectors.popitem(last=False)
-        self._report("miss")
         return v
 
     async def aclose(self):

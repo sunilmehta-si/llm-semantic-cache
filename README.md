@@ -89,6 +89,10 @@ whose answers must stay their own. `SEMCACHE_PARTITION` keeps them apart:
 | `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`). Not `Authorization`, `Cookie` or another credential header: the value is stored with every answer, so semcache refuses to start; use `caller` |
 
 The partition is part of the scope, so a tenant's answer is never a hit, exact or semantic, for another tenant.
+With `header:NAME` that holds only if the header cannot be chosen by the client: semcache takes its value as
+given, so a client that sends another tenant's `X-Tenant` is served that tenant's answers. Use it behind a
+gateway that sets the header from its own authentication and overwrites what the client sent; otherwise use
+`caller`, which comes from the client's key.
 
 ## What keeps it safe under load
 
@@ -106,12 +110,14 @@ The partition is part of the scope, so a tenant's answer is never a hit, exact o
 - **Fail open.** If the embedding server is down, requests go to the model as if the cache were not there
   (`x-semcache-bypass: embed-error`). The same holds for the store: with Redis unreachable a request is answered
   by the model (`x-semcache-bypass: store-error`, `semcache_store_errors_total{op}`), and an answer that cannot
-  be written is still returned. `/readyz` reports the store as down so the outage is visible.
+  be written is still returned. `/readyz` reports the store as down so the outage is visible; the Kubernetes
+  readiness probe is on `/healthz`, so a Redis outage does not take every replica out of the Service.
 - **Bounded request bodies.** A body over `SEMCACHE_MAX_BODY_BYTES` (4 MiB) is refused with `413` before it is
   parsed; a declared length is checked before reading, a chunked body is read only up to the limit.
 - **One embedding per question.** The vectors of the last `SEMCACHE_EMBED_CACHE_SIZE` (10,000) questions are
   kept, so a question that misses again (under another system prompt, for another tenant, after an answer that
-  could not be stored) is not sent to the embedding server again. A failed embedding is not remembered.
+  could not be stored) is not sent to the embedding server again, and identical questions that miss at the same
+  time share one embedding call. A failed embedding is not remembered.
 - **No event-loop stalls.** In the memory store, searching a scope with more than 2,000 entries runs on a worker
   thread, so one big similarity search does not hold up every other request.
 
@@ -154,7 +160,7 @@ with a provenance attestation (`gh attestation verify oci://ghcr.io/sunilmehta-s
 
 - `semcache.yaml`: two replicas sharing Redis, settings in a ConfigMap, the admin token and API keys from a
   Secret mounted as a directory (so a rotated key reaches the pod: the kubelet updates the file within about a
-  minute, and semcache re-reads it), probes on `/readyz` and `/healthz`, a 5 s preStop and a 25 s drain for
+  minute, and semcache re-reads it), probes on `/healthz` (not the store: see Fail open), a 5 s preStop and a 25 s drain for
   streams in flight, a PodDisruptionBudget, and a non-root, read-only, capability-free pod.
 - `redis.yaml`: a single Redis 8 without persistence or a password, for trying it out, with a NetworkPolicy that
   lets only semcache's pods connect (the kind test checks another pod cannot).
@@ -186,7 +192,7 @@ Every setting is an environment variable. `semcache config` prints the ones in f
 
 | Variable | Default | |
 |---|---|---|
-| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway |
+| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway; without `/v1`, which semcache adds |
 | `SEMCACHE_UPSTREAM_API_KEY` | (none) | bearer token sent to it |
 | `SEMCACHE_FALLBACK_URL` | (empty) | a second server, tried when the first fails or its breaker is open |
 | `SEMCACHE_FALLBACK_MODEL` | (empty) | model name sent to the fallback; empty keeps the request's |
@@ -194,7 +200,7 @@ Every setting is an environment variable. `semcache config` prints the ones in f
 | `SEMCACHE_UPSTREAM_TIMEOUT` | `120.0` | seconds to wait for a model server |
 | `SEMCACHE_BREAKER_FAILURES` | `5` | consecutive failures that open a breaker |
 | `SEMCACHE_BREAKER_RESET_SECONDS` | `30.0` | how long an open breaker skips its server before one trial request |
-| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials) |
+| `SEMCACHE_FORWARD_HEADERS` | `x-request-id,traceparent,tracestate` | client headers passed on to the model (never credentials, nor headers semcache writes itself: `Content-Length`, `Host`, `Accept-Encoding`, ...) |
 | `SEMCACHE_STREAM_USAGE` | `true` | ask for usage on streamed misses, so saved tokens are counted |
 
 **Matching**

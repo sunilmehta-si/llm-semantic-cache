@@ -37,8 +37,10 @@ class Stream:
     on_error: object = None
 
     async def chunks(self):
+        """The stream as the model wrote it, decoded: a gateway in front of the model may gzip it (httpx asks for
+        gzip), and the client is sent no Content-Encoding header, so raw bytes would reach it compressed."""
         try:
-            async for data in self.response.aiter_raw():
+            async for data in self.response.aiter_bytes():
                 yield data
         except httpx.HTTPError:
             if self.on_error is not None:

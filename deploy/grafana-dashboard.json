@@ -130,7 +130,7 @@
       "id": 4,
       "type": "stat",
       "title": "Answers held",
-      "description": "Memory store only; for Redis see GET /admin/stats.",
+      "description": "Memory store only: with Redis there is no data; GET /admin/stats counts its answers.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

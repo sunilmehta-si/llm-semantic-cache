@@ -123,6 +123,11 @@ def test_settings_from_env():
     ({"SEMCACHE_MAX_TEMPERATURE": "-0.1"}, "SEMCACHE_MAX_TEMPERATURE must be 0 or more"),
     ({"SEMCACHE_UPSTREAM_URL": "localhost:8000"}, "SEMCACHE_UPSTREAM_URL must start with http:// or https://"),
     ({"SEMCACHE_THRESHOLD": "high"}, "SEMCACHE_THRESHOLD must be a number, got 'high'"),
+    # the OpenAI SDKs' base URL ends in /v1; semcache adds /v1/chat/completions itself, so every call went to
+    # /v1/v1/chat/completions and the model server answered 404
+    ({"SEMCACHE_UPSTREAM_URL": "http://vllm:8000/v1"}, "SEMCACHE_UPSTREAM_URL must not end in /v1"),
+    ({"SEMCACHE_EMBED_URL": "http://embed:8000/v1/"}, "SEMCACHE_EMBED_URL must not end in /v1"),
+    ({"SEMCACHE_FALLBACK_URL": "https://api.example.com/V1"}, "SEMCACHE_FALLBACK_URL must not end in /v1"),
     ({"SEMCACHE_FALLBACK_MODEL": "qwen3-1.7b"}, "SEMCACHE_FALLBACK_MODEL is set but SEMCACHE_FALLBACK_URL is not"),
     ({"SEMCACHE_FALLBACK_API_KEY": "k"}, "SEMCACHE_FALLBACK_API_KEY is set but SEMCACHE_FALLBACK_URL is not"),
 ])
@@ -382,3 +387,56 @@ def test_rows_grow_and_compact():
     assert m[0, 1] == 21.0 and keys[0] == "k21"
     r.remove("missing")                                  # not there: nothing happens
     assert len(r) == 19
+
+
+async def test_the_memory_store_lets_go_of_expired_answers_and_does_not_count_them():
+    """An expired answer stayed in memory, its vector in the scope's matrix, until it was asked for again or
+    SEMCACHE_MAX_ENTRIES pushed it out, and semcache_entries and /admin/stats counted it as held: after a quiet hour
+    the gauge still showed every answer of the hour before."""
+    from semcache.keys import CacheKey
+    from semcache.store import MemoryStore
+    clock = Clock()
+    store = MemoryStore(ttl=60, max_entries=1000, clock=clock)
+    for i in range(3):
+        await store.put(CacheKey(scope="s", exact=f"old{i}", question=f"q{i}"), unit([1.0, float(i)]), {"i": i})
+    assert await store.size() == 3
+    clock.t += 61
+    assert await store.size() == 0
+    await store.put(CacheKey(scope="t", exact="new", question="n"), unit([0.0, 1.0]), {"i": 9})
+    assert list(store.entries) == ["new"] and list(store.vectors) == ["new"] and list(store.scopes) == ["t"]
+    assert await store.size() == 1
+
+
+async def test_a_vector_set_search_looks_past_answers_that_expired():
+    """Redis expires an answer's string but not its vector, so VSIM's closest five can all be dead. The search
+    removed them and returned nothing, though a live answer above the threshold sat just behind them: a miss, and
+    a model call, for every such request until the dead were gone."""
+    import json
+
+    from semcache.store import RedisStore
+
+    class VectorSetOnly:
+        """Just enough of a Redis 8 client: VSIM over a fixed ranking, VREM, GET."""
+
+        def __init__(self, ranked, live):
+            self.ranked, self.strings = list(ranked), {f"p:e:{k}": json.dumps(v) for k, v in live.items()}
+
+        async def execute_command(self, cmd, key, *args):
+            if cmd == "VSIM":
+                count = args[args.index("COUNT") + 1]
+                return [x for pair in self.ranked[:count] for x in pair]
+            if cmd == "VREM":
+                self.ranked = [p for p in self.ranked if p[0].decode() != args[0]]
+                return 1
+            raise AssertionError(cmd)
+
+        async def get(self, k):
+            return self.strings.get(k)
+
+    doc = {"scope": "s", "question": "q-live", "response": {"ok": 1}, "created": 1000.0}
+    ranked = [(f"dead{i}".encode(), 0.99 - i / 1000) for i in range(7)] + [(b"live", 0.985)]
+    store = RedisStore(VectorSetOnly(ranked, {"live": doc}), ttl=3600, prefix="p")
+    found = await store.search("s", np.zeros(4, dtype=np.float32))
+    assert found is not None and found[0].question == "q-live"
+    assert found[1] == pytest.approx(2 * 0.985 - 1)
+    assert [e for e, _ in store.r.ranked] == [b"live"]          # the dead were removed on the way

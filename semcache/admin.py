@@ -7,6 +7,7 @@ client keys: a client key can never flush the cache.
 import base64
 import hmac
 import json
+import math
 import time
 
 import numpy as np
@@ -127,6 +128,12 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 return
             try:
                 row = json.loads(line)
+                # Text where text is compared: a question that is not would reach the guard on a later request (a
+                # 500 for a user), and a model or partition that is not could never be removed by ?model= or
+                # ?partition=.
+                if not all(isinstance(row.get(f, ""), str) for f in ("exact", "space", "question", "model",
+                                                                      "partition")) or not row["exact"]:
+                    raise ValueError("a field that must be text is not")
                 key = CacheKey(scope=row["space"], exact=row["exact"], question=row["question"], space=row["space"],
                                model=row.get("model", ""), partition=row.get("partition", ""))
                 # Unit length again: a dot product is compared with the threshold as a cosine, and a vector twice as
@@ -134,6 +141,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 vec = unit(np.frombuffer(base64.b64decode(row["vector"]), dtype=np.float32)) \
                     if row.get("vector") else None
                 created, response = float(row["created"]), row["response"]
+                if not math.isfinite(created):   # json.loads takes NaN and Infinity; int(inf) was a 500 in Redis
+                    raise ValueError("created is not a time")
+                # A time ahead of this clock (another pod's, skewed) would keep the answer past the TTL.
+                created = min(created, now)
                 if not isinstance(response, dict):
                     raise ValueError("response is not an object")
                 if vec is not None and (d := await store.dim(key.space)) is not None and d != len(vec):

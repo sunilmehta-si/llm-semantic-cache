@@ -25,6 +25,32 @@ def test_config_fails_on_a_bad_setting():
     assert code == 1 and out.startswith("error: SEMCACHE_TTL_SECONDS must be above 0")
 
 
+def test_a_number_setting_must_be_finite():
+    # float() takes nan and inf. SEMCACHE_MAX_TEMPERATURE=nan made every temperature compare as not too hot, so
+    # sampled answers were cached; a nan timeout or breaker reset passed the "above 0" check too.
+    import pytest
+
+    from semcache.config import Settings
+    for name in ("SEMCACHE_MAX_TEMPERATURE", "SEMCACHE_UPSTREAM_TIMEOUT", "SEMCACHE_BREAKER_RESET_SECONDS",
+                 "SEMCACHE_REDIS_TIMEOUT"):
+        for raw in ("nan", "inf", "-Infinity"):
+            with pytest.raises(ValueError, match=f"{name} must be a number"):
+                Settings.from_env({name: raw})
+
+
+def test_config_hides_a_password_written_into_a_url():
+    # redis-py reads the password from the URL (redis://:PASSWORD@host or redis://user:PASSWORD@host), and that is
+    # how many set it; the URL itself was printed as is.
+    from semcache.config import Settings
+    code, out = run({"SEMCACHE_REDIS_URL": "redis://default:hunter2-secret@redis:6379/0",
+                     "SEMCACHE_UPSTREAM_URL": "https://bob:pa55@gateway.example/openai"})
+    assert code == 0 and "hunter2-secret" not in out and "pa55" not in out
+    shown = json.loads(out)
+    assert shown["redis_url"] == "redis://default:(set)@redis:6379/0"
+    assert shown["upstream_url"] == "https://bob:(set)@gateway.example/openai"
+    assert "hunter2-secret" not in repr(Settings.from_env({"SEMCACHE_REDIS_URL": "redis://:hunter2-secret@r:6379"}))
+
+
 def test_config_checks_the_keys_file(tmp_path):
     good, bad = tmp_path / "good", tmp_path / "bad"
     good.write_text("a:sk-1\nb:sk-2\n")
@@ -101,6 +127,24 @@ def test_serve_stops_with_one_line_for_a_bad_setting_or_a_missing_keys_file(monk
         assert stop.value.code == 2
         assert capsys.readouterr().err.strip() == message
         monkeypatch.delenv(env[0])
+
+
+def test_serve_refuses_a_port_or_drain_time_it_cannot_use(monkeypatch, capsys):
+    # --port 70000 reached the socket and ended in a traceback (OverflowError from bind); a negative
+    # --graceful-timeout was taken and cut every request in flight off at SIGTERM.
+    import pytest
+    import uvicorn
+
+    from semcache.__main__ import main
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: pytest.fail("must not start"))
+    for args, message in ((["--port", "70000"], "--port: must be 1 to 65535, got 70000"),
+                          (["--port", "0"], "--port: must be 1 to 65535, got 0"),
+                          (["--graceful-timeout", "-1"], "--graceful-timeout: must be 0 or more, got -1"),
+                          (["--graceful-timeout", "nan"], "--graceful-timeout: must be 0 or more, got nan")):
+        with pytest.raises(SystemExit) as stop:
+            main(["serve", *args])
+        assert stop.value.code == 2
+        assert message in capsys.readouterr().err
 
 
 def test_one_version_everywhere(capsys):

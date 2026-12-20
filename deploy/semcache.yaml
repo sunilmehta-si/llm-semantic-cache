@@ -67,8 +67,11 @@ spec:
             # The whole secret is mounted as a directory (no subPath), so a rotated key file reaches the pod and
             # semcache re-reads it without a restart.
             - {name: keys, mountPath: /etc/semcache, readOnly: true}
+          # Readiness on /healthz, not /readyz: /readyz fails while Redis is down, and every replica would leave the
+          # Service at once, turning a cache outage into a full one. semcache answers without the store (fail open);
+          # /readyz and SemcacheStoreFailing are where a Redis outage shows.
           readinessProbe:
-            httpGet: {path: /readyz, port: http}
+            httpGet: {path: /healthz, port: http}
             periodSeconds: 5
           livenessProbe:
             httpGet: {path: /healthz, port: http}

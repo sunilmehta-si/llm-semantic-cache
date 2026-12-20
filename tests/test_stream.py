@@ -231,3 +231,36 @@ async def test_streams_are_counted_so_the_breaking_streams_alert_divides_by_stre
     assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="stream-broken") == 1
     alerts = (Path(__file__).resolve().parents[1] / "deploy/alerts.yaml").read_text()
     assert "/ sum by (namespace, pod) (rate(semcache_upstream_streams_total[10m]))" in alerts
+
+
+async def test_a_compressed_stream_reaches_the_client_decoded_and_is_stored():
+    """A gateway or proxy in front of the model may gzip a stream (httpx asks for gzip by default). The chunks were
+    passed on raw: the client got gzip bytes without a Content-Encoding header, and the answer was never stored."""
+    import gzip
+
+    from semcache.app import create_app
+    from tests.conftest import FakeModel
+
+    plain = FakeModel()
+
+    async def gzipped(request):
+        r = await plain.handler(request)
+        packed = gzip.compress(await r.aread())
+
+        async def pieces():
+            yield packed[:20]
+            yield packed[20:]
+
+        return httpx.Response(200, headers={"content-type": "text/event-stream", "content-encoding": "gzip"},
+                              content=pieces())
+
+    h = Harness()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(gzipped), base_url="http://model")
+    app = create_app(h.settings, embedder=h.embedder, store=h.store, metrics=h.metrics,
+                     upstream=Upstream([Target("primary", client, CircuitBreaker(3, 30, h.clock))]))
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://semcache")
+    r = await h.ask(Q, stream=True)
+    assert "content-encoding" not in r.headers
+    assert content(r) == "It is 30 days."
+    assert h.metric("semcache_stored_total") == 1
+    assert (await h.ask(Q)).headers["x-semcache"] == "exact"

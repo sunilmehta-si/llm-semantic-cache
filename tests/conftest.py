@@ -25,12 +25,15 @@ class FakeEmbedder:
         self.angles: dict[str, float] = {}
         self.calls = 0
         self.fail = False
+        self.delay = 0.0     # seconds per call, as a real embedding server takes
 
     def set(self, text: str, degrees: float):
         self.angles[text] = degrees
 
     async def embed(self, text: str):
         self.calls += 1
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.fail:
             raise EmbedError("embedding server down")
         if text in self.angles:

@@ -151,6 +151,29 @@ async def test_fifty_identical_misses_at_once_make_one_model_call(store_kind):
     assert h.app.state.flight.in_flight() == 0
 
 
+async def test_fifty_identical_misses_at_once_embed_the_question_once():
+    """Single-flight shares the model call, but each of the 50 had already sent the question to the embedding
+    server: the vectors cache only helps once a vector is in it."""
+    h = Harness()
+    h.embedder.delay = 0.05
+    rs = await asyncio.gather(*(h.ask(Q) for _ in range(50)))
+    assert {r.status_code for r in rs} == {200}
+    assert h.embedder.calls == 1 and h.primary.calls == 1
+    assert h.metric("semcache_embed_cache_total", result="miss") == 1
+    assert h.metric("semcache_embed_cache_total", result="hit") == 49
+
+
+async def test_an_embedding_failure_is_shared_by_those_waiting_and_not_remembered():
+    h = Harness()
+    h.embedder.delay, h.embedder.fail = 0.05, True
+    rs = await asyncio.gather(*(h.ask(Q) for _ in range(5)))
+    assert {r.headers["x-semcache-bypass"] for r in rs} == {"embed-error"}
+    assert h.embedder.calls == 1
+    h.embedder.fail = False
+    assert (await h.ask(Q)).headers["x-semcache"] == "miss"    # the failure was not kept: embedded again
+    assert h.embedder.calls == 2
+
+
 async def test_a_failed_call_is_shared_too_and_the_next_request_tries_again():
     h = Harness()
     h.primary.delay, h.primary.status = 0.05, 500
@@ -236,6 +259,15 @@ async def test_health_readiness_and_metrics():
     assert 'semcache_requests_total{result="miss"} 1.0' in text
     assert 'semcache_requests_total{result="exact"} 1.0' in text
     assert "semcache_entries 1.0" in text
+
+
+async def test_answers_held_is_not_exported_as_zero_for_a_shared_store():
+    """semcache_entries is set from the memory store only. With Redis (deploy/semcache.yaml's store) it was exported
+    as 0 on every pod, and the dashboard's Answers held panel showed 0 answers held for a full cache."""
+    h = with_store(BrokenStore())
+    text = (await h.http.get("/metrics")).text
+    assert "semcache_entries" not in text
+    assert "semcache_requests_total" in text or "semcache_build_info" in text
 
 
 async def test_an_answer_that_calls_a_tool_is_not_stored():
@@ -433,6 +465,16 @@ def test_forwarding_a_credential_is_refused():
     from semcache.config import Settings
     with pytest.raises(ValueError, match="must not pass on authorization"):
         Settings.from_env({"SEMCACHE_FORWARD_HEADERS": "x-request-id, Authorization"})
+
+
+@pytest.mark.parametrize("header", ["Content-Length", "host", "transfer-encoding", "accept-encoding", "connection",
+                                    "content-type"])
+def test_forwarding_a_header_semcache_writes_itself_is_refused(header):
+    # semcache sends its own body (the fallback's model, stream_options added), so a client's Content-Length was the
+    # wrong length; httpx keeps a header it is given over the one it would set.
+    from semcache.config import Settings
+    with pytest.raises(ValueError, match=f"must not pass on {header.lower()}"):
+        Settings.from_env({"SEMCACHE_FORWARD_HEADERS": f"x-request-id,{header}"})
 
 
 async def test_a_question_asked_again_after_a_miss_is_embedded_once():
