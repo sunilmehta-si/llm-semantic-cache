@@ -1,4 +1,5 @@
 """Settings, read from SEMCACHE_* environment variables."""
+import math
 import os
 import re
 from dataclasses import dataclass, field, fields
@@ -143,4 +144,9 @@ def _parse(kind, raw: str):
         if v in ("0", "false", "no", "off", ""):
             return False
         raise ValueError(raw)
+    if kind is float:
+        v = float(raw.strip())
+        if not math.isfinite(v):   # nan compares false with everything, so it slipped past every range check
+            raise ValueError(raw)
+        return v
     return kind(raw.strip()) if kind is not str else raw

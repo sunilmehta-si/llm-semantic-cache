@@ -25,6 +25,19 @@ def test_config_fails_on_a_bad_setting():
     assert code == 1 and out.startswith("error: SEMCACHE_TTL_SECONDS must be above 0")
 
 
+def test_a_number_setting_must_be_finite():
+    # float() takes nan and inf. SEMCACHE_MAX_TEMPERATURE=nan made every temperature compare as not too hot, so
+    # sampled answers were cached; a nan timeout or breaker reset passed the "above 0" check too.
+    import pytest
+
+    from semcache.config import Settings
+    for name in ("SEMCACHE_MAX_TEMPERATURE", "SEMCACHE_UPSTREAM_TIMEOUT", "SEMCACHE_BREAKER_RESET_SECONDS",
+                 "SEMCACHE_REDIS_TIMEOUT"):
+        for raw in ("nan", "inf", "-Infinity"):
+            with pytest.raises(ValueError, match=f"{name} must be a number"):
+                Settings.from_env({name: raw})
+
+
 def test_config_checks_the_keys_file(tmp_path):
     good, bad = tmp_path / "good", tmp_path / "bad"
     good.write_text("a:sk-1\nb:sk-2\n")
