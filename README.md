@@ -89,6 +89,10 @@ whose answers must stay their own. `SEMCACHE_PARTITION` keeps them apart:
 | `header:X-Tenant` | requests with the same value of that header; a request without it is not cached (`x-semcache-bypass: no-partition`). Not `Authorization`, `Cookie` or another credential header: the value is stored with every answer, so semcache refuses to start; use `caller` |
 
 The partition is part of the scope, so a tenant's answer is never a hit, exact or semantic, for another tenant.
+With `header:NAME` that holds only if the header cannot be chosen by the client: semcache takes its value as
+given, so a client that sends another tenant's `X-Tenant` is served that tenant's answers. Use it behind a
+gateway that sets the header from its own authentication and overwrites what the client sent; otherwise use
+`caller`, which comes from the client's key.
 
 ## What keeps it safe under load
 

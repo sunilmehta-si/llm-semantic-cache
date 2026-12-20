@@ -66,6 +66,18 @@ def test_readme_key_file_example_parses():
     assert sorted(parse_keys(example).values()) == ["shop-a", "shop-b"]
 
 
+async def test_a_partition_header_is_taken_as_given_and_the_readme_says_so():
+    # A client can name another tenant in the header, and gets its answers. The README claimed without condition
+    # that a tenant's answer is never another tenant's hit; it now says the header must come from a gateway.
+    from pathlib import Path
+    h = Harness(partition="header:X-Tenant")
+    await h.ask(Q, headers={"x-tenant": "acme"})
+    assert (await h.ask(Q, headers={"x-tenant": "acme"})).headers["x-semcache"] == "exact"   # anyone may claim acme
+    readme = " ".join((Path(__file__).resolve().parents[1] / "README.md").read_text().split())
+    assert "that holds only if the header cannot be chosen by the client" in readme
+    assert "a gateway that sets the header from its own authentication and overwrites what the client sent" in readme
+
+
 async def test_partitioned_by_caller_one_tenant_never_gets_anothers_answer(tmp_path, store_kind):
     h = Harness(store_kind, api_keys_file=keyfile(tmp_path), partition="caller")
     a, b = {"authorization": "Bearer sk-aaa"}, {"authorization": "Bearer sk-bbb"}
