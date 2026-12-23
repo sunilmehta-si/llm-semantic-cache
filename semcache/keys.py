@@ -42,6 +42,27 @@ class CacheKey:
             object.__setattr__(self, "space", self.scope)
 
 
+def _not_json(name: str):
+    """NaN, Infinity and -Infinity: Python's JSON reader takes them, JSON does not, and httpx refuses to send them on,
+    so a body holding one was a 500 when it was forwarded to the model."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def writable(doc):
+    """Raise when a document Python's JSON reader took cannot be written again: 1e999, read as infinity, or half of a
+    surrogate pair (an emoji cut in two). Such a request cannot be sent to the model, nor such an answer to a
+    client."""
+    json.dumps(doc, ensure_ascii=False, allow_nan=False).encode()
+
+
+def read_json(raw: bytes):
+    """A request body as the chat endpoint and /admin/lookup both read it. ValueError or RecursionError when it is not
+    JSON that can be sent on."""
+    body = json.loads(raw, parse_constant=_not_json)
+    writable(body)
+    return body
+
+
 def cache_control(headers) -> str:
     """The request's Cache-Control in lower case, its lines joined when it was sent on several (RFC 9110 5.3): a
     proxy that adds a line of its own must not hide the client's no-cache."""

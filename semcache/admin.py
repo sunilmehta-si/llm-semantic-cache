@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__
 from .embed import EmbedError, unit
-from .keys import CacheKey
+from .keys import CacheKey, read_json
 from .lookup import NoMetrics, decide
 from .sse import replay
 from .store import MemoryStore
@@ -108,8 +108,8 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
         if (refused := allowed(request)) is not None:
             return refused
         try:
-            body = json.loads(await request.body())
-        except ValueError:
+            body = read_json(await request.body())
+        except (ValueError, RecursionError):
             body = None
         if not isinstance(body, dict):
             return JSONResponse({"error": {"message": "body must be a chat request", "type": "invalid_request_error"}},

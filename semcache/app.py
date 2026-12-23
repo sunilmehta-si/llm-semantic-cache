@@ -10,7 +10,6 @@ Order of checks for one request:
 If the embedding server or the store fails, the request is answered by the model as if the cache were not there
 (fail open): a cache outage costs hit rate, never availability.
 """
-import json
 import time
 from contextlib import asynccontextmanager
 
@@ -25,6 +24,7 @@ from .breaker import CircuitBreaker
 from .config import Settings, forwarded_headers
 from .embed import CachedEmbedder, OpenAIEmbedder
 from .guard import parse as parse_guard
+from .keys import read_json, writable
 from .lookup import decide
 from .metrics import Metrics
 from .singleflight import SingleFlight
@@ -67,19 +67,6 @@ def completion_tokens(doc: dict) -> int:
     usage = doc.get("usage")
     n = usage.get("completion_tokens") if isinstance(usage, dict) else None
     return n if isinstance(n, int) and n > 0 else 0
-
-
-def _not_json(name: str):
-    """NaN, Infinity and -Infinity: Python's JSON reader takes them, JSON does not, and httpx refuses to send them on,
-    so a body holding one was a 500 when it was forwarded to the model."""
-    raise ValueError(f"{name} is not JSON")
-
-
-def writable(doc):
-    """Raise when a document Python's JSON reader took cannot be written again: 1e999, read as infinity, or half of a
-    surrogate pair (an emoji cut in two). Such a request cannot be sent to the model, nor such an answer to a
-    client."""
-    json.dumps(doc, ensure_ascii=False, allow_nan=False).encode()
 
 
 class ModelStream(StreamingResponse):
@@ -325,8 +312,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             m.rejected.labels("too-large").inc()
             return too_large()
         try:
-            body = json.loads(raw, parse_constant=_not_json)
-            writable(body)
+            body = read_json(raw)
         except (ValueError, RecursionError):   # ValueError covers bad JSON, bad UTF-8 and text that is not Unicode
             m.rejected.labels("bad-json").inc()
             return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request_error"}}, 400)

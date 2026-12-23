@@ -101,6 +101,18 @@ async def test_lookup_explains_a_near_miss_without_calling_the_model():
     assert h.metric("semcache_requests_total", result="miss") == 1    # the dry run is not counted
 
 
+async def test_lookup_refuses_a_body_the_chat_endpoint_refuses():
+    # Half a surrogate pair and very deep nesting were a 500 here, and NaN or 1e999 a "miss", though a chat request
+    # with any of them is a 400 and never reaches the cache.
+    h = Harness(admin_token="admin-secret")
+    asked = b'{"model":"m","temperature":%s,"messages":[{"role":"user","content":"%s"}]}'
+    for raw in (asked % (b"0", b"\\ud800"), asked % (b"NaN", b"hi"), asked % (b'0,"top_p":1e999', b"hi"),
+                b"[" * 100_000):
+        r = await h.http.post("/admin/lookup", content=raw, headers=ADMIN)
+        assert r.status_code == 400, raw[:80]
+        assert (await h.http.post("/v1/chat/completions", content=raw)).status_code == 400, raw[:80]
+
+
 async def test_lookup_shows_hits_and_guard_refusals():
     h = Harness(admin_token="admin-secret", guard="numbers")
     h.embedder.set("Tax brackets for 2024", 0.0)
