@@ -30,7 +30,11 @@ def replay(doc: dict, include_usage: bool = False) -> list[bytes]:
         msg = c.get("message") or {}
         out.append(event({**base, "choices": [{"index": i, "delta": {"role": msg.get("role", "assistant"),
                                                                        "content": ""}, "finish_reason": None}]}))
-        for piece in _PIECE.findall(msg.get("content") or ""):
+        for k, v in msg.items():         # reasoning_content, refusal, annotations: not only the text
+            if v and k not in ("role", "content", "tool_calls"):
+                out.append(event({**base, "choices": [{"index": i, "delta": {k: v}, "finish_reason": None}]}))
+        text = msg.get("content") or ""
+        for piece in _PIECE.findall(text) if isinstance(text, str) else [text]:
             out.append(event({**base, "choices": [{"index": i, "delta": {"content": piece},
                                                    "finish_reason": None}]}))
         out.append(event({**base, "choices": [{"index": i, "delta": {}, "finish_reason": c.get("finish_reason")}]}))
@@ -93,7 +97,8 @@ class Assembler:
         if not isinstance(c, dict) or not isinstance(c.get("index", 0), int):
             return False
         slot = self.choices.setdefault(c.get("index", 0), {"role": "assistant", "content": [],
-                                                           "finish_reason": None, "tool_calls": False})
+                                                           "finish_reason": None, "tool_calls": False,
+                                                           "extra": {}})
         delta = c.get("delta") or {}
         if not isinstance(delta, dict):
             return False
@@ -103,8 +108,15 @@ class Assembler:
             if not isinstance(delta["content"], str):
                 return False
             slot["content"].append(delta["content"])
-        if delta.get("tool_calls"):
+        if delta.get("tool_calls") or delta.get("function_call"):
             slot["tool_calls"] = True
+        for k, v in delta.items():       # reasoning_content, refusal: streamed in pieces beside the content
+            if not v or k in ("role", "content", "tool_calls", "function_call"):
+                continue
+            pieces = slot["extra"].setdefault(k, [])
+            if not isinstance(v, str | list) or (pieces and type(v) is not type(pieces[0])):
+                return False             # audio, say: how its pieces add up is not known here
+            pieces.append(v)
         if c.get("finish_reason"):
             slot["finish_reason"] = c["finish_reason"]
         return True
@@ -114,6 +126,8 @@ class Assembler:
         for i in sorted(self.choices):
             slot = self.choices[i]
             msg = {"role": slot["role"], "content": "".join(slot["content"])}
+            for k, pieces in slot["extra"].items():
+                msg[k] = "".join(pieces) if isinstance(pieces[0], str) else [x for p in pieces for x in p]
             if slot["tool_calls"]:
                 msg["tool_calls"] = [{"streamed": True}]   # marks it unstorable; the calls themselves are not kept
             doc["choices"].append({"index": i, "message": msg, "finish_reason": slot["finish_reason"]})
