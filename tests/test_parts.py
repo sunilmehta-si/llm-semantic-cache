@@ -440,3 +440,34 @@ async def test_a_vector_set_search_looks_past_answers_that_expired():
     assert found is not None and found[0].question == "q-live"
     assert found[1] == pytest.approx(2 * 0.985 - 1)
     assert [e for e, _ in store.r.ranked] == [b"live"]          # the dead were removed on the way
+
+
+def test_the_name_on_the_question_is_part_of_the_scope():
+    """OpenAI's messages take a name, which the model reads: "What is my name?" from Alice is not Bob's question."""
+    def key(**extra):
+        b = body("What is my name?")
+        b["messages"][-1].update(extra)
+        return cache_key(b)
+
+    assert key(name="alice").exact != key(name="bob").exact
+    assert key(name="alice").space != key(name="bob").space          # nor by meaning
+    assert key(name="alice").exact != key().exact
+    assert key(name=None) == key()
+
+
+def test_a_late_failure_does_not_keep_an_open_breaker_open_longer():
+    """Requests sent before the breaker opened go on failing after it: each one started the reset time again, so a
+    server that 100 requests were waiting on was skipped until long after the last of them had timed out."""
+    clock = Clock()
+    b = CircuitBreaker(2, 30, clock)
+    b.failure()
+    b.failure()
+    assert b.state == "open"
+    clock.t += 20
+    b.failure()                                  # sent before the breaker opened, timed out now
+    clock.t += 10
+    assert b.allow()                             # 30 s after it opened: the trial
+    b.failure()
+    assert b.state == "open" and not b.allow()   # the trial failed: another 30 s
+    clock.t += 30
+    assert b.allow()

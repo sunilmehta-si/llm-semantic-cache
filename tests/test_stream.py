@@ -5,11 +5,13 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
+from semcache.app import create_app
 from semcache.breaker import CircuitBreaker
 from semcache.sse import Assembler
 from semcache.upstream import Stream, Target, Upstream
-from tests.conftest import Clock, Harness
+from tests.conftest import Clock, FakeModel, Harness
 
 Q = "How long do I have to return an item?"
 
@@ -238,8 +240,6 @@ async def test_a_compressed_stream_reaches_the_client_decoded_and_is_stored():
     passed on raw: the client got gzip bytes without a Content-Encoding header, and the answer was never stored."""
     import gzip
 
-    from semcache.app import create_app
-    from tests.conftest import FakeModel
 
     plain = FakeModel()
 
@@ -264,3 +264,73 @@ async def test_a_compressed_stream_reaches_the_client_decoded_and_is_stored():
     assert content(r) == "It is 30 days."
     assert h.metric("semcache_stored_total") == 1
     assert (await h.ask(Q)).headers["x-semcache"] == "exact"
+
+
+async def test_a_client_that_hangs_up_before_the_stream_starts_does_not_keep_the_models_connection():
+    """The response is cancelled while its headers are being sent, before its first piece: the generator that closes
+    the model's stream never runs, and the connection never went back to the pool."""
+    class Body(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b"data: [DONE]\n\n"
+
+        async def aclose(self):
+            Body.closed = True
+
+    def model(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
+
+    h = Harness()
+    h.app = create_app(h.settings, embedder=h.embedder, store=h.store, metrics=h.metrics, upstream=Upstream(
+        [Target("primary", httpx.AsyncClient(transport=httpx.MockTransport(model), base_url="http://model"),
+                CircuitBreaker(3, 30, h.clock))]))
+    raw = json.dumps({"model": "m", "temperature": 0, "stream": True,
+                      "messages": [{"role": "user", "content": Q}]}).encode()
+    msgs = [{"type": "http.request", "body": raw, "more_body": False}, {"type": "http.disconnect"}]
+
+    async def receive():
+        return msgs.pop(0) if len(msgs) > 1 else msgs[0]
+
+    async def send(msg):
+        await asyncio.sleep(0)
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+             "query_string": b"", "root_path": "", "headers": [], "server": ("semcache", 80), "client": ("test", 1)}
+    await h.app(scope, receive, send)
+    assert Body.closed
+
+
+def chunk(**choice) -> bytes:
+    return b"data: " + json.dumps({"id": "c", "model": "m", "choices": [
+        {"index": 0, "delta": {}, "finish_reason": None, **choice}]}).encode() + b"\n\n"
+
+
+STOP = chunk(finish_reason="stop") + b"data: [DONE]\n\n"
+
+
+def streams(monkeypatch, raw: bytes) -> Harness:
+    """A Harness whose model streams these bytes."""
+    async def handler(self, request):
+        self.calls += 1
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=raw)
+
+    monkeypatch.setattr(FakeModel, "handler", handler)
+    return Harness()
+
+
+@pytest.mark.parametrize("odd", [
+    b'data: {"choices": [null]}\n\n',
+    b'data: {"choices": "none"}\n\n',
+    chunk(delta="It is"),
+    chunk(delta={"content": [{"type": "text", "text": "It is"}]}),      # content in parts, as Mistral streams it
+    chunk(index=None, delta={"content": "It is"}) + chunk(delta={"content": " 30"}),
+], ids=["null-choice", "choices-is-text", "delta-is-text", "content-parts", "null-index"])
+async def test_a_stream_semcache_cannot_read_still_reaches_the_client_whole(odd, monkeypatch):
+    raw = odd + chunk(delta={"content": " days."}) + STOP
+    h = streams(monkeypatch, raw)
+    r = await h.ask(Q, stream=True)
+    assert r.content == raw
+    assert h.metric("semcache_not_stored_total", reason="incomplete-stream") == 1
+    assert await h.store.size() == 0

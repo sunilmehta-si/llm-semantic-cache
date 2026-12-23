@@ -76,3 +76,59 @@ def test_a_crlf_split_across_two_reads():
     a.feed(b"\n\r")
     a.feed(b"\ndata: [DONE]\r\n\r\n")
     assert a.complete()["choices"][0]["message"]["content"] == "x"
+
+
+def sse(*choices) -> bytes:
+    return b"".join(b"data: " + json.dumps({"id": "c", "model": "m", "choices": [{"index": 0, **c}]}).encode()
+                    + b"\n\n" for c in choices) + DONE
+
+
+def test_reasoning_and_refusals_survive_a_stream_and_a_replay():
+    """vLLM streams a reasoning model's thinking as reasoning_content, OpenAI a refusal as refusal. The stored answer
+    had neither, so a refusal was served from the cache as an empty answer."""
+    a = Assembler()
+    a.feed(sse({"delta": {"role": "assistant", "content": "", "reasoning_content": None}},
+               {"delta": {"reasoning_content": "Policy says "}}, {"delta": {"reasoning_content": "30."}},
+               {"delta": {"content": "30 days."}}, {"delta": {}, "finish_reason": "stop"}))
+    msg = a.complete()["choices"][0]["message"]
+    assert msg == {"role": "assistant", "content": "30 days.", "reasoning_content": "Policy says 30."}
+
+    doc = completion(None)
+    doc["choices"][0]["message"] |= {"refusal": "I can't help with that.", "annotations": [], "audio": None}
+    b = Assembler()
+    b.feed(b"".join(replay(doc)))
+    assert b.complete()["choices"][0]["message"]["refusal"] == "I can't help with that."
+
+
+def test_an_answer_with_a_field_that_cannot_be_put_together_is_not_complete():
+    a = Assembler()
+    a.feed(sse({"delta": {"content": "30 days."}}, {"delta": {"audio": {"data": "UklG"}}},
+               {"delta": {}, "finish_reason": "stop"}))
+    assert a.complete() is None
+
+
+def test_content_in_parts_is_replayed():
+    doc = completion([{"type": "text", "text": "30 days."}])
+    deltas = [c["choices"][0]["delta"] for c in chunks(replay(doc))]
+    assert {"content": [{"type": "text", "text": "30 days."}]} in deltas
+
+
+def test_logprobs_survive_a_stream_and_a_replay():
+    """A request with logprobs shares answers, streamed or not, with others that ask for them; a stored stream had
+    none, and a stored answer was replayed without them."""
+    t1, t2 = {"token": "30", "logprob": -0.1}, {"token": " days", "logprob": -0.2}
+    a = Assembler()
+    a.feed(sse({"delta": {"content": "30"}, "logprobs": {"content": [t1], "refusal": None}},
+               {"delta": {"content": " days"}, "logprobs": {"content": [t2], "refusal": None}},
+               {"delta": {}, "logprobs": None, "finish_reason": "stop"}))
+    doc = a.complete()
+    assert doc["choices"][0]["logprobs"] == {"content": [t1, t2], "refusal": None}
+    b = Assembler()
+    b.feed(b"".join(replay(doc)))
+    assert b.complete()["choices"][0]["logprobs"] == {"content": [t1, t2], "refusal": None}
+
+
+def test_an_answer_without_logprobs_has_none():
+    a = Assembler()
+    a.feed(b"".join(replay(completion())))
+    assert "logprobs" not in a.complete()["choices"][0]

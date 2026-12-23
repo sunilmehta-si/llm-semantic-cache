@@ -101,6 +101,18 @@ async def test_lookup_explains_a_near_miss_without_calling_the_model():
     assert h.metric("semcache_requests_total", result="miss") == 1    # the dry run is not counted
 
 
+async def test_lookup_refuses_a_body_the_chat_endpoint_refuses():
+    # Half a surrogate pair and very deep nesting were a 500 here, and NaN or 1e999 a "miss", though a chat request
+    # with any of them is a 400 and never reaches the cache.
+    h = Harness(admin_token="admin-secret")
+    asked = b'{"model":"m","temperature":%s,"messages":[{"role":"user","content":"%s"}]}'
+    for raw in (asked % (b"0", b"\\ud800"), asked % (b"NaN", b"hi"), asked % (b'0,"top_p":1e999', b"hi"),
+                b"[" * 100_000):
+        r = await h.http.post("/admin/lookup", content=raw, headers=ADMIN)
+        assert r.status_code == 400, raw[:80]
+        assert (await h.http.post("/v1/chat/completions", content=raw)).status_code == 400, raw[:80]
+
+
 async def test_lookup_shows_hits_and_guard_refusals():
     h = Harness(admin_token="admin-secret", guard="numbers")
     h.embedder.set("Tax brackets for 2024", 0.0)
@@ -262,3 +274,165 @@ async def test_import_refuses_fields_of_the_wrong_type():
     assert r.json() == {"imported": 0, "expired": 0, "bad": 5}
     h.embedder.set("What is the return window for 2 items?", 5.0)
     assert (await h.ask("What is the return window for 2 items?")).status_code == 200
+
+
+def import_row(created, **changes):
+    return {"exact": "a" * 64, "space": "s", "question": "q", "response": {"choices": []}, "created": created,
+            "model": "m", "partition": "", "vector": None, **changes}
+
+
+async def test_import_counts_a_line_that_is_not_an_answer_at_all_and_carries_on():
+    """A line that is JSON but not an object (a stray number, a list), one nested too deep to read and a created
+    time too large for a float each stopped the import with a 500, with the answers after it not loaded."""
+    import json
+    for line in ("123", "[1]", "null", '"x"', "[" * 200_000, json.dumps(import_row(10**400))):
+        h = Harness(admin_token="admin-secret")
+        h.store.clock = h.clock
+        content = line + "\n" + json.dumps(import_row(h.clock.t))
+        r = await h.http.post("/admin/import", content=content.encode(), headers=ADMIN)
+        assert r.status_code == 200, line[:20]
+        assert r.json() == {"imported": 1, "expired": 0, "bad": 1}, line[:20]
+
+
+async def test_import_refuses_an_answer_that_could_not_be_served():
+    """The response was only checked to be an object. One whose usage, choices or message had the wrong type, or
+    that held a number JSON has no form for, was imported and then broke every request it was a hit for."""
+    import json
+
+    from tests.conftest import completion
+    src = Harness(admin_token="admin-secret")
+    await src.ask(Q)
+    good = json.loads((await src.http.get("/admin/export", headers=ADMIN)).text)
+    message = {"role": "assistant", "content": "x"}
+    for response in ({**completion(), "usage": 5}, {**completion(), "usage": {"completion_tokens": "many"}},
+                     {**completion(), "usage": {"completion_tokens": -1}}, {**completion(), "choices": None},
+                     {**completion(), "choices": ["text"]}, {"choices": [{"message": "text"}]},
+                     {"choices": [{"message": {**message, "content": 5}}]},
+                     {**completion(), "score": float("nan")}, {**completion(), "id": "\ud800"}):
+        h = Harness(admin_token="admin-secret")
+        r = await h.http.post("/admin/import", content=json.dumps({**good, "response": response}), headers=ADMIN)
+        assert r.json() == {"imported": 0, "expired": 0, "bad": 1}, response
+        for stream in (False, True):
+            assert (await h.ask(Q, stream=stream)).status_code == 200
+
+
+async def test_an_empty_partition_or_model_does_not_remove_every_answer():
+    # ?partition=$TENANT with TENANT unset. Without partitioning every answer's partition is "", so the call matched,
+    # and removed, all of them, which is what all=true is there to ask for.
+    h = Harness(admin_token="admin-secret")
+    await h.ask(Q)
+    await h.ask("Where is my order?")
+    for params in ({"partition": ""}, {"model": ""}, {"model": "m", "partition": ""}):
+        r = await h.http.delete("/admin/cache", params=params, headers=ADMIN)
+        assert r.status_code == 400 and "empty" in r.json()["error"]["message"], params
+    assert await h.store.size() == 2
+
+
+class StoreDown:
+    """A store every call of which fails, as RedisStore's do with Redis unreachable."""
+
+    @staticmethod
+    def clock():
+        return 1000.0
+
+    def __getattr__(self, name):
+        async def fail(*args, **kwargs):
+            raise ConnectionError("Error 111 connecting to redis:6379")
+        return fail
+
+
+async def test_with_the_store_down_the_admin_api_says_so():
+    import json
+
+    from tests.test_proxy import with_store
+    h = with_store(StoreDown(), admin_token="admin-secret")
+    for method, path, content in (("GET", "/admin/stats", None), ("DELETE", "/admin/cache?all=true", None),
+                                  ("GET", "/admin/export", None),
+                                  ("POST", "/admin/import", json.dumps(import_row(1000.0)).encode())):
+        r = await h.http.request(method, path, content=content, headers=ADMIN)
+        assert r.status_code == 503, path
+        assert r.json()["error"] == {"message": "the store failed: ConnectionError: Error 111 connecting to "
+                                                "redis:6379", "type": "store_unavailable"}
+
+
+async def test_a_delete_redis_refuses_is_not_reported_as_removed():
+    """The answers were removed in a pipeline whose errors were dropped, and every answer that matched was counted.
+    On a Redis that refuses the command (a replica after a failover, a user without the right) nothing was removed,
+    and an operator erasing a tenant's data was told all of it was."""
+    import json
+
+    from semcache.store import RedisStore
+    from tests.test_proxy import with_store
+    docs = {f"p:e:{k}": json.dumps({"scope": "s", "question": "q", "response": {}, "created": 1.0, "model": "m",
+                                    "partition": "acme"}).encode() for k in ("a", "b")}
+
+    class Pipeline:
+        def __init__(self, unlink):
+            self.unlink_reply, self.replies = unlink, []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        def unlink(self, key):
+            self.replies.append(self.unlink_reply)
+
+        def execute_command(self, *args):
+            self.replies.append(0)
+
+        async def execute(self, raise_on_error=True):
+            return self.replies
+
+    class Redis:
+        """What a delete by partition uses of a client; `unlink` is Redis's reply to each UNLINK."""
+
+        def __init__(self, unlink):
+            self.unlink = unlink
+
+        async def scan_iter(self, match, count):
+            for k in docs:
+                yield k.encode()
+
+        async def mget(self, keys):
+            return list(docs.values())
+
+        def pipeline(self, transaction):
+            return Pipeline(self.unlink)
+
+    readonly = Exception("READONLY You can't write against a read only replica.")
+    for reply, status, removed in ((1, 200, 2), (0, 200, 0), (readonly, 503, None)):   # 0: it expired just before
+        h = with_store(RedisStore(Redis(reply), ttl=60, prefix="p"), admin_token="admin-secret")
+        r = await h.http.delete("/admin/cache", params={"partition": "acme"}, headers=ADMIN)
+        assert r.status_code == status and r.json().get("removed") == removed, r.text
+    assert "READONLY" in r.json()["error"]["message"]
+
+
+async def test_an_imported_answer_goes_by_its_age_not_by_when_it_arrived():
+    """The memory store evicted, expired and exported in the order answers arrived. An export from Redis is in no
+    order, and a pod answers requests before its import runs: past SEMCACHE_MAX_ENTRIES the newest answers went
+    first, and an answer that had expired behind a live one was kept."""
+    import json
+    h = Harness(admin_token="admin-secret", ttl_seconds=3600, max_entries=3)
+    h.store.clock = h.clock
+    async def load(name, age):
+        row = import_row(h.clock.t - age, exact=name, question=name)
+        r = await h.http.post("/admin/import", content=json.dumps(row).encode(), headers=ADMIN)
+        assert r.json()["imported"] == 1
+
+    async def held():
+        text = (await h.http.get("/admin/export", headers=ADMIN)).text
+        return [json.loads(line)["question"] for line in text.splitlines()]
+
+    await load("new", 0)
+    await load("oldest", 3000)
+    await load("old", 2000)
+    assert await held() == ["oldest", "old", "new"]
+    await load("newer", 0)                                  # one too many: the oldest goes, not the first to arrive
+    assert await held() == ["old", "new", "newer"]
+    h.clock.t += 1700                                       # "old" is past its hour, the others are not
+    assert await h.store.size() == 2 and set(h.store.entries) == {"new", "newer"}
+    for _ in range(500):                                    # replacing an answer does not pile up its old ages
+        await load("new", 0)
+    assert await held() == ["newer", "new"] and len(h.store.ages) < 100

@@ -4,8 +4,33 @@
 
 Fixes since 0.3.1, each with a test that fails without it.
 
+### Security
+
+- **The `name` on the last user message is part of the scope.** Bob could be served Alice's stored answer to "What is
+  my name?". Stored answers to questions with a `name` are not found again after the upgrade.
+- **`DELETE /admin/cache?partition=` with an empty value** (an unset shell variable) emptied the whole cache; it is
+  a 400. A Redis that refuses a delete is reported, where it read as a tenant's answers erased.
+
 ### Fixed
 
+- **CI passed whatever the tests said**: `pytest | tee` ran without pipefail.
+- **Each client that hung up on a stream could keep a connection to the model** with the access log on; after 100 the
+  pool was empty and the next request got a 502.
+- **Every 5xx from the model goes to the fallback and counts for the breaker**, 501, 524 and 529 too. Late failures no
+  longer put off an open breaker's trial, and the model's Retry-After reaches the client.
+- **`semcache_breaker_open` stays 1 until a trial request succeeds**; it fell to 0 after the reset time, so the alerts
+  on it might never fire. Counters that alerts and the hit rate read start at 0, so the first event is seen.
+- **Streams keep reasoning, refusals and logprobs** when stored or replayed. A stream or answer of a shape semcache does
+  not know is passed on whole and not stored, where it was cut off or a 500.
+- **Bodies that cannot be sent on** (1e999, half a surrogate pair, very deep nesting) are a 400, on `/admin/lookup` too,
+  and odd `stream_options` or a huge temperature go to the model; all were a 500.
+- **`Cache-Control` and forwarded headers sent on several lines** are read whole; only the first line counted.
+- **The guard read "1,5" as 15, ".5" as 5 and "½ cup" as no number.**
+- **The memory store evicts and expires by an answer's own age**, not by arrival, which an import turned round.
+- **Settings**: URLs without a host or with a bad port are refused by name, a trailing newline in a token or key is
+  dropped, and a keys file that is not UTF-8 is refused (a byte order mark is read past).
+- **Admin API**: a store that is down is a 503 with the reason; an import refuses answers that could not be served.
+- **The access log writes a line for a request that failed inside semcache**, with status 500.
 - **A Redis outage took every replica out of the Service.** `deploy/semcache.yaml` probed readiness on `/readyz`,
   which fails while the store is down, though semcache answers without it. Readiness is now on `/healthz`.
 - **A stream a gateway compressed reached the client as gzip bytes** with no Content-Encoding, and was never stored.

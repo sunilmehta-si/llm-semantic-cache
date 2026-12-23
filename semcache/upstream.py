@@ -7,9 +7,12 @@ import httpx
 
 from .breaker import CircuitBreaker
 
-# Worth trying elsewhere: the server is overloaded, down or broken. A 4xx other than 429 is the request's fault
-# and would fail on the fallback too, so it goes back to the caller as is.
-RETRYABLE = {429, 500, 502, 503, 504}
+
+def failed(status: int) -> bool:
+    """Worth trying elsewhere: the server is overloaded, down or broken. Any 5xx, since what stands in front of a
+    model server has its own (Cloudflare's 520 to 524, 529 for overloaded). A 4xx other than 429 is the request's
+    fault and would fail on the fallback too, so it goes back to the caller as is."""
+    return status == 429 or status >= 500
 
 
 @dataclass
@@ -19,6 +22,7 @@ class Reply:
     content_type: str
     upstream: str   # primary, fallback or none
     seconds: float
+    retry_after: str = ""   # the server's own Retry-After, with a 429 or a 503
 
     def json(self):
         return json.loads(self.body)
@@ -81,8 +85,8 @@ class Upstream:
                 last = Reply(502, json.dumps(msg).encode(), "application/json", t.name, time.perf_counter() - start)
                 continue
             reply = Reply(r.status_code, r.content, r.headers.get("content-type", "application/json"), t.name,
-                          time.perf_counter() - start)
-            if r.status_code in RETRYABLE:
+                          time.perf_counter() - start, r.headers.get("retry-after", ""))
+            if failed(r.status_code):
                 t.breaker.failure()
                 self._report(t.name, str(r.status_code))
                 last = reply
@@ -127,8 +131,9 @@ class Upstream:
                     continue
                 finally:
                     await r.aclose()
-                reply = Reply(r.status_code, content, ctype, t.name, time.perf_counter() - start)
-                if r.status_code in RETRYABLE:
+                reply = Reply(r.status_code, content, ctype, t.name, time.perf_counter() - start,
+                              r.headers.get("retry-after", ""))
+                if failed(r.status_code):
                     t.breaker.failure()
                     self._report(t.name, str(r.status_code))
                     last = reply

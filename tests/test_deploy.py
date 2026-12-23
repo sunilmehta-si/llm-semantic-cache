@@ -173,3 +173,16 @@ def test_monitoring_yaml_is_generated_and_matches_the_service():
     assert 'grafana_dashboard: "1"' in docs[2]
     embedded = json.loads(json.loads(re.search(r"semcache.json: (.*)$", docs[2], re.M).group(1)))
     assert embedded == json.loads((ROOT / "deploy/grafana-dashboard.json").read_text())
+
+
+def test_a_counter_an_alert_or_the_hit_rate_reads_starts_at_zero():
+    """A labelled counter does not exist until it is first counted, and then it appears at 1: increase() and rate()
+    see no step from nothing to 1. A keys file that failed to load on a pod with little traffic raised no alert, and
+    the dashboard's hit rate was "No data", not 0%, until the first hit."""
+    from semcache.metrics import Metrics
+    value = Metrics().registry.get_sample_value
+    assert value("semcache_api_keys_reloads_total", {"outcome": "error"}) == 0
+    for op in ("get", "search", "put"):
+        assert value("semcache_store_errors_total", {"op": op}) == 0
+    for result in ("exact", "semantic", "miss", "bypass"):
+        assert value("semcache_requests_total", {"result": result}) == 0

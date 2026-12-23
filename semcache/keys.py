@@ -2,8 +2,8 @@
 
 A chat request is split in two:
 
-- the scope: everything except the last user message. Model, system prompt, earlier turns, sampling settings,
-  max_tokens, response_format, stop, and any server-specific field. Only fields known not to change the answer
+- the scope: everything except the text of the last user message. Model, system prompt, earlier turns, sampling
+  settings, max_tokens, response_format, stop, and any server-specific field. Only fields known not to change the answer
   (IGNORED_FIELDS) are left out. Two requests can share an answer only if their scopes are identical.
 - the question: the text of the last user message. Only this is compared by meaning.
 
@@ -42,9 +42,38 @@ class CacheKey:
             object.__setattr__(self, "space", self.scope)
 
 
+def _not_json(name: str):
+    """NaN, Infinity and -Infinity: Python's JSON reader takes them, JSON does not, and httpx refuses to send them on,
+    so a body holding one was a 500 when it was forwarded to the model."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def writable(doc):
+    """Raise when a document Python's JSON reader took cannot be written again: 1e999, read as infinity, or half of a
+    surrogate pair (an emoji cut in two). Such a request cannot be sent to the model, nor such an answer to a
+    client."""
+    json.dumps(doc, ensure_ascii=False, allow_nan=False).encode()
+
+
+def read_json(raw: bytes):
+    """A request body as the chat endpoint and /admin/lookup both read it. ValueError or RecursionError when it is not
+    JSON that can be sent on."""
+    body = json.loads(raw, parse_constant=_not_json)
+    writable(body)
+    return body
+
+
+def cache_control(headers) -> str:
+    """The request's Cache-Control in lower case, its lines joined when it was sent on several (RFC 9110 5.3): a
+    proxy that adds a line of its own must not hide the client's no-cache."""
+    if hasattr(headers, "getlist"):
+        return ",".join(headers.getlist("cache-control")).lower()
+    return headers.get("cache-control", "").lower()
+
+
 def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
     """Why this request must go straight to the model, or None when it may be cached."""
-    cc = headers.get("cache-control", "").lower()
+    cc = cache_control(headers)
     if "no-cache" in cc or "no-store" in cc:
         return "no-cache-header"
     if body.get("tools") or body.get("functions"):
@@ -56,6 +85,8 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
         return "invalid-temperature"    # the model will refuse it; caching would hide that
     if temperature > max_temperature:
         return "temperature"
+    if not isinstance(body.get("stream_options"), dict | None):
+        return "invalid-stream-options"
     msgs = body.get("messages")
     if not isinstance(msgs, list) or not msgs or not isinstance(msgs[-1], dict) or msgs[-1].get("role") != "user":
         return "no-user-message"
@@ -66,12 +97,16 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
 
 def _temperature(value) -> float | None:
     """The request's temperature: null or absent is OpenAI's default of 1. None when it is not a finite number: float()
-    raised on a string or null, and the request got a 500."""
+    raised on a string or null, and on a whole number of 400 digits, and the request got a 500."""
     if value is None:
         return 1.0
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def text_of(content) -> str | None:
@@ -108,6 +143,9 @@ def cache_key(body: dict, embed_model: str = "", partition: str = "") -> CacheKe
     if fields.get("temperature") == 0:
         fields.pop("seed", None)   # greedy decoding does not sample, so the seed cannot change the answer
     scope = {"fields": fields, "history": msgs[:-1]}
+    asker = {k: v for k, v in msgs[-1].items() if k not in ("role", "content") and v is not None}
+    if asker:
+        scope["question_fields"] = asker   # the asker's name, or whatever else a server reads beside the text
     if partition:
         scope["partition"] = partition   # a tenant's answers are only ever served to that tenant
     scope = _digest(scope)

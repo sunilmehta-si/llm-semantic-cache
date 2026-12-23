@@ -30,7 +30,7 @@ class Metrics:
         self.lookup = Histogram("semcache_lookup_seconds", "Time to embed and search, per cacheable request",
                                 buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5),
                                 registry=r)
-        self.breaker = Gauge("semcache_breaker_open", "1 while an upstream's circuit breaker is open", ["upstream"],
+        self.breaker = Gauge("semcache_breaker_open", "1 from a breaker's opening until a trial succeeds", ["upstream"],
                              registry=r)
         self.store_errors = Counter("semcache_store_errors_total",
                                     "Store calls that failed; the request was answered without the cache",
@@ -66,3 +66,10 @@ class Metrics:
         self.build_info = Gauge("semcache_build_info", "Always 1; the version label says which semcache is running",
                                 ["version"], registry=r)
         self.build_info.labels(__version__).set(1)
+        # A labelled counter does not exist until it is first counted, and rate() and increase() see no step when it
+        # then appears at 1. The ones an alert or the dashboard's hit rate reads by label start at 0.
+        for counter, values in ((self.requests, ("exact", "semantic", "miss", "bypass")),
+                                (self.store_errors, ("get", "search", "put")),
+                                (self.key_reloads, ("ok", "error"))):
+            for v in values:
+                counter.labels(v)

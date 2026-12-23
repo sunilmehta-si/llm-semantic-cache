@@ -4,9 +4,10 @@ Both stores answer the same three questions: is this exact request stored, which
 closest in meaning, and store this one. Vectors are unit length, so a dot product is the cosine similarity.
 """
 import asyncio
+import heapq
+import itertools
 import json
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
 
 import numpy as np
@@ -70,13 +71,24 @@ class _Rows:
 
 
 class MemoryStore:
-    """One process, no persistence. Holds at most max_entries answers; the oldest go first."""
+    """One process, no persistence. Holds at most max_entries answers; the oldest go first: oldest by when they were
+    written, not by when they arrived here, which for an imported answer is later."""
 
     def __init__(self, ttl: float, max_entries: int, clock=time.time):
         self.ttl, self.max_entries, self.clock = ttl, max_entries, clock
-        self.entries: OrderedDict[str, Entry] = OrderedDict()
+        self.entries: dict[str, Entry] = {}
         self.vectors: dict[str, np.ndarray] = {}
         self.scopes: dict[str, _Rows] = {}
+        # A heap of (created, number of the put, exact key). An item whose number is not in puts any more belongs to
+        # an answer that was removed or replaced; it is passed over when it comes to the top.
+        self.ages: list[tuple[float, int, str]] = []
+        self.puts: dict[str, int] = {}
+        self.count = itertools.count()
+
+    def _oldest(self) -> str | None:
+        while self.ages and self.puts.get(self.ages[0][2]) != self.ages[0][1]:
+            heapq.heappop(self.ages)
+        return self.ages[0][2] if self.ages else None
 
     def _live(self, e: Entry | None) -> bool:
         return e is not None and self.clock() - e.created < self.ttl
@@ -84,6 +96,7 @@ class MemoryStore:
     def _drop(self, exact: str):
         e = self.entries.pop(exact, None)
         self.vectors.pop(exact, None)
+        self.puts.pop(exact, None)
         rows = self.scopes.get(e.scope) if e is not None else None
         if rows is not None:
             rows.remove(exact)
@@ -120,6 +133,11 @@ class MemoryStore:
             self._drop(key.exact)
         created = self.clock() if created is None else created
         self.entries[key.exact] = Entry(key.space, key.question, response, created, key.model, key.partition)
+        self.puts[key.exact] = n = next(self.count)
+        heapq.heappush(self.ages, (created, n, key.exact))
+        if len(self.ages) > 2 * len(self.entries) + 64:   # mostly answers since replaced
+            self.ages = [(e.created, self.puts[k], k) for k, e in self.entries.items()]
+            heapq.heapify(self.ages)
         if vec is not None:
             v = vec.astype(np.float32)
             self.vectors[key.exact] = v
@@ -129,21 +147,18 @@ class MemoryStore:
             rows.add(key.exact, v)
         self._expire()
         while len(self.entries) > self.max_entries:
-            self._drop(next(iter(self.entries)))
+            self._drop(self._oldest())
 
     def _expire(self):
         """Let go of expired answers from the oldest end, so one is not held, vector and all, until it is asked for
         again or SEMCACHE_MAX_ENTRIES pushes it out."""
-        while self.entries:
-            k, e = next(iter(self.entries.items()))
-            if self._live(e):
-                break
+        while (k := self._oldest()) is not None and not self._live(self.entries[k]):
             self._drop(k)
 
     async def size(self) -> int:
-        """Answers held and still live (an imported answer that expired out of order is not counted either)."""
+        """Answers held and still live."""
         self._expire()
-        return sum(1 for e in self.entries.values() if self._live(e))
+        return len(self.entries)
 
     async def dim(self, scope: str) -> int | None:
         """The length of the vectors searched in a scope, None while it holds none."""
@@ -152,7 +167,7 @@ class MemoryStore:
 
     async def items(self):
         """Every live answer as (exact key, entry, vector or None), oldest first."""
-        for k, e in list(self.entries.items()):
+        for k, e in sorted(self.entries.items(), key=lambda item: item[1].created):
             if self._live(e):
                 yield k, e, self.vectors.get(k)
 
@@ -263,7 +278,7 @@ class RedisStore:
 
     async def _delete_batch(self, keys, model, partition) -> int:
         docs = await self.r.mget(keys)
-        n = 0
+        queued = 0
         async with self.r.pipeline(transaction=False) as p:
             for k, raw in zip(keys, docs, strict=True):
                 if raw is None:
@@ -274,10 +289,17 @@ class RedisStore:
                 k = k.decode() if isinstance(k, bytes) else k
                 p.unlink(k)
                 p.execute_command("VREM", self._vk(e.scope), k[len(self.prefix) + 3:])
-                n += 1
-            if n:
-                await p.execute(raise_on_error=False)
-        return n
+                queued += 1
+            replies = await p.execute(raise_on_error=False) if queued else []
+        # Two replies an answer, UNLINK's then VREM's. UNLINK's is how many keys went: 0 for an answer that expired
+        # in between, or the error of a Redis that refused, which must not read as a tenant's data erased. A VREM
+        # that fails leaves a vector without an answer, as an expiry does: the next search removes it.
+        removed = 0
+        for reply in replies[::2]:
+            if isinstance(reply, Exception):
+                raise reply
+            removed += int(reply)
+        return removed
 
     async def items(self):
         """Every live answer as (exact key, entry, vector or None), read a batch of keys at a time."""

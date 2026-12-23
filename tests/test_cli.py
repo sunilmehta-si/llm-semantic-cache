@@ -164,3 +164,44 @@ def test_one_version_everywhere(capsys):
     assert image.group(1) == f"v{version}"                          # the tag the release workflow will push
     changelog = (root / "CHANGELOG.md").read_text()
     assert re.search(r"^## \[(\S+)\]", changelog, re.M).group(1) == version
+
+
+async def test_a_newline_at_the_end_of_a_secret_is_not_part_of_it():
+    # kubectl create secret --from-file, and echo | base64, keep the file's last newline. With it the admin token
+    # matched no Authorization header (every call 401), and a model server's key made a header that cannot be sent:
+    # every call failed until the breaker opened.
+    from semcache.app import build_upstream
+    from semcache.config import Settings
+    from semcache.metrics import Metrics
+    from tests.conftest import Harness
+    s = Settings.from_env({"SEMCACHE_ADMIN_TOKEN": "tok\n", "SEMCACHE_UPSTREAM_API_KEY": "sk-1\r\n",
+                           "SEMCACHE_REDIS_PASSWORD": " pass word \n", "SEMCACHE_API_KEYS_FILE": "\n"})
+    r = await Harness(admin_token=s.admin_token).http.get("/admin/stats", headers={"authorization": "Bearer tok"})
+    assert r.status_code == 200
+    assert build_upstream(s, Metrics()).targets[0].client.headers["authorization"] == "Bearer sk-1"
+    assert s.redis_password == " pass word "            # spaces can be part of a password; its line end cannot
+    assert s.api_keys_file == ""
+
+
+def test_a_url_that_cannot_be_called_stops_start_up_by_name():
+    # semcache config said these were fine. http://vllm:80a then stopped `semcache serve` with a traceback, and the
+    # others started a proxy whose every call failed.
+    import pytest
+
+    from semcache.config import Settings
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_FALLBACK_URL", "SEMCACHE_EMBED_URL"):
+        for url in ("http://vllm:80a", "http://vllm:99999", "http://", "http://:8000", "http://[::1", "vllm:8000"):
+            with pytest.raises(ValueError, match=f"{name} must "):
+                Settings.from_env({name: url})
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_EMBED_URL"):   # an empty fallback is no fallback; these are needed
+        with pytest.raises(ValueError, match=f"{name} must start with http"):
+            Settings.from_env({name: ""})
+    for url in ("redis:6379", "http://redis:6379", "", "redis://redis:63790000", "redis://:hunter2/x@redis:6379",
+                ":hunter2@redis:6379"):
+        code, out = run({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url})
+        assert code == 1 and "SEMCACHE_REDIS_URL must " in out and "hunter2" not in out, url
+    for url in ("redis://:pw@redis:6379/0", "rediss://redis", "unix:///run/redis.sock", "redis://[::1]:6379", "redis:///0"):
+        assert Settings.from_env({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}).redis_url == url
+    assert Settings.from_env({"SEMCACHE_REDIS_URL": ""}).store == "memory"   # not used, not checked
+    code, out = run({"SEMCACHE_UPSTREAM_URL": "ftp://bob:hunter2@gateway"})
+    assert code == 1 and "hunter2" not in out

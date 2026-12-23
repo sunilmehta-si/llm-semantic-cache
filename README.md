@@ -33,7 +33,7 @@ not served (`semcache_max_age_refused_total`), and the answer the model then giv
 `max-age=0` the request always reaches the model, and its answer is stored for the next; `no-cache` neither
 looks nor stores.
 
-**Scope** is everything except the last user message: model, system prompt, earlier turns, `max_tokens`,
+**Scope** is everything except the text of the last user message: that message's `name`, model, system prompt, earlier turns, `max_tokens`,
 sampling settings, `response_format`, `stop`, and any field a server adds (vLLM's `top_k` or
 `chat_template_kwargs`, OpenAI's `reasoning_effort`). Only fields that cannot change the answer are left out:
 `stream`, `user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
@@ -47,6 +47,8 @@ Every response says what happened: `x-semcache: exact | semantic | miss | bypass
 ## Streaming
 
 `stream: true` requests are cached like any other; streaming and plain requests share answers.
+A request whose `stream_options` is not an object is a bypass (`x-semcache-bypass: invalid-stream-options`): the model
+server is left to refuse it.
 
 - **Hit.** The stored answer is sent as OpenAI chunk events, about a word per event, then `data: [DONE]`, with a
   usage event when `stream_options.include_usage` asks for one.
@@ -258,7 +260,7 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |
 | `semcache_upstream_requests_total{upstream,outcome}` | primary and fallback calls, errors, breaker skips |
 | `semcache_upstream_streams_total{upstream}` | streamed answers the model started; with `outcome="stream-broken"` above, the share that broke off |
-| `semcache_breaker_open{upstream}` | 1 while a breaker is open |
+| `semcache_breaker_open{upstream}` | 1 from the moment a breaker opens until a trial request succeeds |
 | `semcache_embed_cache_total{result}` | question vectors reused from memory (`hit`) or fetched from the embedding server |
 | `semcache_embed_seconds`, `semcache_embed_errors_total{kind}` | embedding server latency, and failures by kind (`timeout`, `connect`, `status-503`, `bad-response`) |
 | `semcache_lookup_seconds` | embedding + search time per cacheable request |
@@ -273,7 +275,8 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 ## Admin API
 
 Off unless `SEMCACHE_ADMIN_TOKEN` is set; then every call needs `Authorization: Bearer` with that token (a client
-API key is never accepted), and without it every `/admin` path is a 404.
+API key is never accepted), and without it every `/admin` path is a 404. With Redis
+unreachable a call that needs it answers `503` and says what failed.
 
 | Call | What it does |
 |---|---|
@@ -281,7 +284,7 @@ API key is never accepted), and without it every `/admin` path is a 404.
 | `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
 | `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
-| `DELETE /admin/cache?all=true` | remove every answer (without a parameter the call is refused) |
+| `DELETE /admin/cache?all=true` | remove every answer (without a parameter, or with an empty one, the call is refused) |
 | `GET /admin/export` | every live answer with its vector, as JSON lines: every tenant's questions and answers, so keep the file as safe as the cache |
 | `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines are counted and skipped |
 
@@ -414,7 +417,8 @@ python -m bench.guard --pairs data/qqp.jsonl --results results/all-minilm-qqp.js
 
 \* not a guard check: measured here to see whether a word check can catch reordering.
 
-These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes and minus signs;
+These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes, minus
+signs, decimal commas ("1,5" is not "15"), a leading point (".5") and fractions written as one character ("½");
 the two benchmarks were not run again for that.
 
 - **On real questions it helps a little and costs little.** `numbers,negation` refuses 1 in 7 (all-minilm) or 1

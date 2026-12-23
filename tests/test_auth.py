@@ -142,3 +142,29 @@ def test_a_broken_key_file_keeps_the_keys_already_loaded(tmp_path):
     clock.t += 10
     assert k.caller("Bearer sk-bbb") == "shop-b"
     assert outcomes == ["error", "error"]
+
+
+async def test_a_key_file_that_is_not_utf8_keeps_the_keys_and_the_requests(tmp_path):
+    # PowerShell's `>` writes UTF-16. Decoding it raised an error nothing caught: a request got a 500, once every
+    # recheck, and semcache config a traceback.
+    import io
+
+    from semcache.__main__ import show_config
+    from tests.conftest import Clock
+    path, clock, outcomes = keyfile(tmp_path), Clock(), []
+    k = ApiKeys(path, recheck=10, clock=clock, on_reload=outcomes.append)
+    (tmp_path / "keys").write_bytes("shop-a:sk-new\n".encode("utf-16"))
+    clock.t += 10
+    assert k.caller("Bearer sk-aaa") == "shop-a"
+    assert outcomes == ["error"]
+    with pytest.raises(KeyFileError, match="is not UTF-8 text"):
+        ApiKeys(path)
+    out = io.StringIO()
+    assert show_config({"SEMCACHE_API_KEYS_FILE": path}, out) == 1 and "is not UTF-8 text" in out.getvalue()
+
+
+def test_a_byte_order_mark_is_not_part_of_the_first_name(tmp_path):
+    # Windows editors put one in front of the file. The first caller's name, and with it its partition, became
+    # "\ufeffshop-a": /admin/cache?partition=shop-a removed nothing.
+    (tmp_path / "keys").write_bytes("shop-a:sk-aaa\n".encode("utf-8-sig"))
+    assert ApiKeys(str(tmp_path / "keys")).caller("Bearer sk-aaa") == "shop-a"

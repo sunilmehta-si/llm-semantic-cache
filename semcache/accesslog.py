@@ -21,12 +21,19 @@ def install(app):
         if request.url.path != "/v1/chat/completions":
             return await call_next(request)
         start = time.perf_counter()
-        response = await call_next(request)
-        h = response.headers
+        try:
+            response = await call_next(request)
+        except Exception:   # the server answers it with a 500 once this is raised again
+            write(request, 500, {}, start)
+            raise
+        write(request, response.status_code, response.headers, start)
+        return response
+
+    def write(request, status, h, start):
         sim = h.get("x-semcache-similarity")
         line = {
             "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-            "status": response.status_code,
+            "status": status,
             "result": h.get("x-semcache"),
             "reason": h.get("x-semcache-bypass"),
             "similarity": float(sim) if sim else None,
@@ -37,4 +44,3 @@ def install(app):
             "request_id": request.headers.get("x-request-id"),
         }
         log.info(json.dumps({k: v for k, v in line.items() if v not in (None, False)}, separators=(", ", ": ")))
-        return response

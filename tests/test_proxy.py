@@ -1,9 +1,10 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 
-from tests.conftest import Harness, completion
+from tests.conftest import FakeModel, Harness, completion
 
 Q = "How long do I have to return an item?"
 PARAPHRASE = "What's the return window for an item?"
@@ -353,7 +354,6 @@ def with_store(store, **overrides) -> Harness:
     targets = [Target("primary", h.primary.client(), CircuitBreaker(3, 30.0, h.clock))]
     h.store = store
     h.app = create_app(h.settings, embedder=h.embedder, store=store, upstream=Upstream(targets), metrics=h.metrics)
-    import httpx
     h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url="http://semcache")
     return h
 
@@ -655,3 +655,143 @@ def test_the_readme_names_every_rejection_reason():
                if line.startswith("| `semcache_rejected_total"))
     assert reasons == {"unauthorized", "too-large", "bad-json"}
     assert all(f"`{r}`" in row for r in reasons)
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"model":"m","temperature":0,"top_p":1e999,"messages":[{"role":"user","content":"hi"}]}',
+    b'{"model":"m","temperature":0,"messages":[{"role":"user","content":"hi \\ud83d"}]}',
+    b"[" * 200_000,
+], ids=["number-past-a-float", "half-an-emoji", "nested-too-deep"])
+async def test_a_body_that_cannot_be_sent_on_is_refused_with_a_400(raw):
+    """Python's JSON reader takes 1e999 (as infinity) and half of a surrogate pair, and the model's client refuses to
+    write either, so each was a 500; so was the RecursionError of a deeply nested body."""
+    h = Harness()
+    r = await h.http.post("/v1/chat/completions", content=raw)
+    assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+    assert h.primary.calls == 0 and h.embedder.calls == 0
+    assert h.metric("semcache_rejected_total", reason="bad-json") == 1
+
+
+async def test_a_temperature_too_big_for_a_float_goes_to_the_model_not_a_500():
+    h = Harness()
+    r = await h.ask(Q, temperature=10 ** 400)          # a whole number has no limit in JSON, nor in Python
+    assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "invalid-temperature"
+
+
+@pytest.mark.parametrize("options", ["yes", [1], 5])
+async def test_stream_options_that_are_not_an_object_go_to_the_model_to_refuse(options):
+    h = Harness()
+    h.primary.status = 400
+    r = await h.ask(Q, stream=True, stream_options=options)
+    assert r.status_code == 400 and r.headers["x-semcache"] == "bypass"
+    assert r.headers["x-semcache-bypass"] == "invalid-stream-options"
+    assert h.primary.bodies[-1]["stream_options"] == options      # as sent, for the model to judge
+
+
+async def test_no_cache_counts_on_any_cache_control_line():
+    """A header may be sent on several lines, one directive each (RFC 9110 5.3); only the first was read."""
+    h = Harness()
+    await h.ask(Q)
+    r = await h.ask(Q, headers=[("cache-control", "no-transform"), ("cache-control", "no-cache")])
+    assert r.headers["x-semcache-bypass"] == "no-cache-header"
+    r = await h.ask(Q, headers=[("cache-control", "no-transform"), ("cache-control", "max-age=0")])
+    assert r.headers["x-semcache"] == "miss" and h.primary.calls == 3
+
+
+async def test_forwarded_headers_keep_every_line_and_any_byte():
+    """tracestate may come on several lines, and the second was dropped; a request id with a byte outside ASCII was
+    a 500, because httpx writes a text value as ASCII."""
+    h = Harness()
+    r = await h.ask(Q, headers=[("tracestate", "a=1"), ("tracestate", "b=2"),
+                                (b"x-request-id", "caf\u00e9".encode("latin-1"))])
+    assert r.status_code == 200
+    got = {k.lower(): v for k, v in h.primary.headers[-1].raw if k.lower() in (b"tracestate", b"x-request-id")}
+    assert got == {b"tracestate": b"a=1, b=2", b"x-request-id": b"caf\xe9"}
+
+
+@pytest.mark.parametrize("doc", [
+    {"choices": ["It is 30 days."]},
+    {"choices": {"0": {"finish_reason": "stop"}}},
+    {"choices": [{"finish_reason": "stop"}]},
+    {"choices": [{"finish_reason": "stop", "message": "It is 30 days."}]},
+    {**completion(), "score": float("nan")},
+    completion("It is 30 days \ud83d"),
+], ids=["choice-is-text", "choices-is-an-object", "no-message", "message-is-text", "nan", "half-an-emoji"])
+async def test_an_answer_of_the_wrong_shape_is_passed_on_and_not_stored(doc, monkeypatch):
+    """The model answered 200, so the client gets what it said. Reading the first ones for the cache raised, a 500
+    in place of the answer; the last two were stored, and then every hit on them was the 500."""
+    raw = json.dumps(doc).encode()
+
+    async def handler(self, request):
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=raw)
+
+    monkeypatch.setattr(FakeModel, "handler", handler)
+    h = Harness()
+    for _ in range(2):
+        r = await h.ask(Q)
+        assert r.status_code == 200 and r.headers["x-semcache"] == "miss" and r.content == raw
+    assert h.metric("semcache_not_stored_total", reason="bad-json") == 2
+
+
+async def test_a_usage_that_is_not_counts_does_not_break_the_hit():
+    for usage in ([7], {"completion_tokens": "seven"}, {"completion_tokens": -7}):
+        h = Harness()
+        h.primary.doc = {**completion(), "usage": usage}
+        await h.ask(Q)
+        assert (await h.ask(Q)).headers["x-semcache"] == "exact"
+        assert h.metric("semcache_tokens_saved_total") == 0
+
+
+async def test_the_breaker_gauge_stays_1_until_a_trial_succeeds():
+    """The alerts want it at 1 for a minute or two on end, longer than the 30 s reset: read as 0 while half-open, a
+    model server that is down looked fine from the reset until the next trial had failed."""
+    h = Harness()
+    h.primary.raise_error = True
+
+    async def gauge():
+        await h.http.get("/metrics")
+        return h.metric("semcache_breaker_open", upstream="primary")
+
+    assert await gauge() == 0
+    for i in range(3):
+        await h.ask(f"q{i}")
+    assert await gauge() == 1
+    h.clock.t += 31                              # half-open: nothing has shown that the server is back
+    assert await gauge() == 1
+    await h.ask("a trial that fails")
+    assert await gauge() == 1
+    h.primary.raise_error = False
+    h.clock.t += 31
+    await h.ask("a trial that succeeds")
+    assert await gauge() == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("status", [501, 524, 529])
+async def test_any_5xx_goes_to_the_fallback_and_counts_for_the_breaker(status, stream):
+    """524 is Cloudflare's timeout and 529 an overloaded server; only 500, 502, 503 and 504 were taken as failures,
+    and the others as proof that the server was well."""
+    h = Harness(fallback=True)
+    h.primary.status = status
+    for i in range(4):
+        r = await h.ask(f"q{i}", stream=stream)
+        assert r.status_code == 200 and r.headers["x-semcache-upstream"] == "fallback"
+    assert h.primary.calls == 3                  # and then its breaker was open
+
+
+async def test_the_models_retry_after_reaches_the_client():
+    from semcache.app import create_app
+    from semcache.breaker import CircuitBreaker
+    from semcache.upstream import Target, Upstream
+
+    async def busy(request):
+        return httpx.Response(429, headers={"retry-after": "7"}, json={"error": {"message": "slow down"}})
+
+    h = Harness()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(busy), base_url="http://model")
+    up = Upstream([Target("primary", client, CircuitBreaker(9, 30.0, h.clock))])
+    app = create_app(h.settings, embedder=h.embedder, store=h.store, upstream=up, metrics=h.metrics)
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://semcache")
+    for fields in ({}, {"stream": True}, {"temperature": 1}, {"temperature": 1, "stream": True}):
+        r = await h.ask(Q, **fields)
+        assert r.status_code == 429 and r.headers["retry-after"] == "7", fields

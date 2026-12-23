@@ -38,6 +38,8 @@ class CircuitBreaker:
         self.count, self.opened_at, self.trial = 0, None, False
 
     def failure(self):
+        if self.opened_at is not None and not self.trial:
+            return   # a request sent before the breaker opened: it says nothing new, and must not put off the trial
         self.count += 1
         if self.trial or self.count >= self.failures:
             self.opened_at, self.trial = self.clock(), False

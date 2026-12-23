@@ -10,7 +10,6 @@ Order of checks for one request:
 If the embedding server or the store fails, the request is answered by the model as if the cache were not there
 (fail open): a cache outage costs hit rate, never availability.
 """
-import json
 import time
 from contextlib import asynccontextmanager
 
@@ -25,6 +24,7 @@ from .breaker import CircuitBreaker
 from .config import Settings, forwarded_headers
 from .embed import CachedEmbedder, OpenAIEmbedder
 from .guard import parse as parse_guard
+from .keys import read_json, writable
 from .lookup import decide
 from .metrics import Metrics
 from .singleflight import SingleFlight
@@ -39,30 +39,51 @@ def storable(reply: Reply) -> str | None:
         return "status"
     try:
         doc = reply.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return "bad-json"
     return storable_doc(doc)
 
 
 def storable_doc(doc) -> str | None:
-    try:
-        choices = doc["choices"]
-    except (KeyError, TypeError):
-        return "bad-json"
-    if not choices:
+    choices = doc.get("choices") if isinstance(doc, dict) else None
+    if not isinstance(choices, list) or not choices or not all(isinstance(c, dict) for c in choices):
         return "bad-json"
     for c in choices:
         if c.get("finish_reason") != "stop":
             return "finish-reason"     # cut off by max_tokens, a content filter, or a tool call
-        if (c.get("message") or {}).get("tool_calls"):
+        if not isinstance(c.get("message"), dict):
+            return "bad-json"
+        if c["message"].get("tool_calls"):
             return "tool-calls"
+    try:
+        writable(doc)                  # or every hit on it would be a 500
+    except (ValueError, RecursionError):
+        return "bad-json"
     return None
 
 
-def _not_json(name: str):
-    """NaN, Infinity and -Infinity: Python's JSON reader takes them, JSON does not, and httpx refuses to send them on,
-    so a body holding one was a 500 when it was forwarded to the model."""
-    raise ValueError(f"{name} is not JSON")
+def completion_tokens(doc: dict) -> int:
+    """The tokens a stored answer took to generate, 0 when the model did not say so in a number."""
+    usage = doc.get("usage")
+    n = usage.get("completion_tokens") if isinstance(usage, dict) else None
+    return n if isinstance(n, int) and n > 0 else 0
+
+
+class ModelStream(StreamingResponse):
+    """A model's stream on its way to the client, closed however the response ends. A client that hangs up while a
+    piece is being sent cancels the response with its body generator suspended (or not started), so the generator's
+    own clean-up does not run. With the access log on, each such client kept one of the pool's 100 connections, and
+    the model went on writing to it."""
+
+    def __init__(self, st: Stream, content, headers: dict):
+        super().__init__(content, media_type=st.content_type, headers=headers)
+        self.st = st
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.st.response.aclose()
 
 
 def bearer(key: str) -> dict:
@@ -136,12 +157,13 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def answer(reply: Reply, result: str, extra: dict | None = None) -> Response:
         headers = {"x-semcache": result, "x-semcache-upstream": reply.upstream, **(extra or {})}
+        if reply.retry_after:     # a client told to slow down needs to know for how long
+            headers["retry-after"] = reply.retry_after
         return Response(reply.body, status_code=reply.status, media_type=reply.content_type, headers=headers)
 
     def cached(entry, result: str, similarity: float, body: dict) -> Response:
         m.requests.labels(result).inc()
-        usage = entry.response.get("usage") or {}
-        m.tokens_saved.inc(int(usage.get("completion_tokens") or 0))
+        m.tokens_saved.inc(completion_tokens(entry.response))
         headers = {"x-semcache": result, "x-semcache-similarity": f"{similarity:.4f}",
                    "x-semcache-age": str(int(getattr(store, "clock", time.time)() - entry.created))}
         if body.get("stream"):   # the stored answer, in the form a streaming client reads
@@ -157,8 +179,9 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def pass_on(request: Request) -> dict:
         """The client headers the model should see too: request ids and trace context, so a trace that starts in
-        the client continues through the model server."""
-        return {h: request.headers[h] for h in passed_on if h in request.headers}
+        the client continues through the model server. Lines of one header are joined (tracestate may come on
+        several), and values are passed as the bytes they came as: httpx refuses text outside ASCII."""
+        return {h: ", ".join(request.headers.getlist(h)).encode("latin-1") for h in passed_on if h in request.headers}
 
     async def forward(body: dict, reason: str, headers: dict) -> Response:
         m.requests.labels("bypass").inc()
@@ -201,7 +224,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
         headers = {"x-semcache": result, "x-semcache-upstream": st.upstream, "cache-control": "no-cache",
                    **(extra or {})}
-        return StreamingResponse(body(), media_type=st.content_type, headers=headers)
+        return ModelStream(st, body(), headers)
 
     def unavailable(e: Exception) -> Response:
         return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
@@ -289,8 +312,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             m.rejected.labels("too-large").inc()
             return too_large()
         try:
-            body = json.loads(raw, parse_constant=_not_json)
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            body = read_json(raw)
+        except (ValueError, RecursionError):   # ValueError covers bad JSON, bad UTF-8 and text that is not Unicode
             m.rejected.labels("bad-json").inc()
             return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request_error"}}, 400)
         if not isinstance(body, dict):
@@ -348,7 +371,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     @app.get("/metrics")
     async def metrics_endpoint():
         for t in upstream.targets:
-            m.breaker.labels(t.name).set(1 if t.breaker.state == "open" else 0)
+            m.breaker.labels(t.name).set(0 if t.breaker.state == "closed" else 1)
         if isinstance(store, MemoryStore):
             m.entries.set(await store.size())
         return Response(generate_latest(m.registry), media_type=CONTENT_TYPE_LATEST)
