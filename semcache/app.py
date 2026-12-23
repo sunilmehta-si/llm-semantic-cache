@@ -39,24 +39,34 @@ def storable(reply: Reply) -> str | None:
         return "status"
     try:
         doc = reply.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return "bad-json"
     return storable_doc(doc)
 
 
 def storable_doc(doc) -> str | None:
-    try:
-        choices = doc["choices"]
-    except (KeyError, TypeError):
-        return "bad-json"
-    if not choices:
+    choices = doc.get("choices") if isinstance(doc, dict) else None
+    if not isinstance(choices, list) or not choices or not all(isinstance(c, dict) for c in choices):
         return "bad-json"
     for c in choices:
         if c.get("finish_reason") != "stop":
             return "finish-reason"     # cut off by max_tokens, a content filter, or a tool call
-        if (c.get("message") or {}).get("tool_calls"):
+        if not isinstance(c.get("message"), dict):
+            return "bad-json"
+        if c["message"].get("tool_calls"):
             return "tool-calls"
+    try:
+        writable(doc)                  # or every hit on it would be a 500
+    except (ValueError, RecursionError):
+        return "bad-json"
     return None
+
+
+def completion_tokens(doc: dict) -> int:
+    """The tokens a stored answer took to generate, 0 when the model did not say so in a number."""
+    usage = doc.get("usage")
+    n = usage.get("completion_tokens") if isinstance(usage, dict) else None
+    return n if isinstance(n, int) and n > 0 else 0
 
 
 def _not_json(name: str):
@@ -164,8 +174,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def cached(entry, result: str, similarity: float, body: dict) -> Response:
         m.requests.labels(result).inc()
-        usage = entry.response.get("usage") or {}
-        m.tokens_saved.inc(int(usage.get("completion_tokens") or 0))
+        m.tokens_saved.inc(completion_tokens(entry.response))
         headers = {"x-semcache": result, "x-semcache-similarity": f"{similarity:.4f}",
                    "x-semcache-age": str(int(getattr(store, "clock", time.time)() - entry.created))}
         if body.get("stream"):   # the stored answer, in the form a streaming client reads

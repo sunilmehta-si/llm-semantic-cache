@@ -1,9 +1,10 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 
-from tests.conftest import Harness, completion
+from tests.conftest import FakeModel, Harness, completion
 
 Q = "How long do I have to return an item?"
 PARAPHRASE = "What's the return window for an item?"
@@ -353,7 +354,6 @@ def with_store(store, **overrides) -> Harness:
     targets = [Target("primary", h.primary.client(), CircuitBreaker(3, 30.0, h.clock))]
     h.store = store
     h.app = create_app(h.settings, embedder=h.embedder, store=store, upstream=Upstream(targets), metrics=h.metrics)
-    import httpx
     h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url="http://semcache")
     return h
 
@@ -707,3 +707,36 @@ async def test_forwarded_headers_keep_every_line_and_any_byte():
     assert r.status_code == 200
     got = {k.lower(): v for k, v in h.primary.headers[-1].raw if k.lower() in (b"tracestate", b"x-request-id")}
     assert got == {b"tracestate": b"a=1, b=2", b"x-request-id": b"caf\xe9"}
+
+
+@pytest.mark.parametrize("doc", [
+    {"choices": ["It is 30 days."]},
+    {"choices": {"0": {"finish_reason": "stop"}}},
+    {"choices": [{"finish_reason": "stop"}]},
+    {"choices": [{"finish_reason": "stop", "message": "It is 30 days."}]},
+    {**completion(), "score": float("nan")},
+    completion("It is 30 days \ud83d"),
+], ids=["choice-is-text", "choices-is-an-object", "no-message", "message-is-text", "nan", "half-an-emoji"])
+async def test_an_answer_of_the_wrong_shape_is_passed_on_and_not_stored(doc, monkeypatch):
+    """The model answered 200, so the client gets what it said. Reading the first ones for the cache raised, a 500
+    in place of the answer; the last two were stored, and then every hit on them was the 500."""
+    raw = json.dumps(doc).encode()
+
+    async def handler(self, request):
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=raw)
+
+    monkeypatch.setattr(FakeModel, "handler", handler)
+    h = Harness()
+    for _ in range(2):
+        r = await h.ask(Q)
+        assert r.status_code == 200 and r.headers["x-semcache"] == "miss" and r.content == raw
+    assert h.metric("semcache_not_stored_total", reason="bad-json") == 2
+
+
+async def test_a_usage_that_is_not_counts_does_not_break_the_hit():
+    for usage in ([7], {"completion_tokens": "seven"}, {"completion_tokens": -7}):
+        h = Harness()
+        h.primary.doc = {**completion(), "usage": usage}
+        await h.ask(Q)
+        assert (await h.ask(Q)).headers["x-semcache"] == "exact"
+        assert h.metric("semcache_tokens_saved_total") == 0
