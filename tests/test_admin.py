@@ -302,3 +302,15 @@ async def test_import_refuses_an_answer_that_could_not_be_served():
         assert r.json() == {"imported": 0, "expired": 0, "bad": 1}, response
         for stream in (False, True):
             assert (await h.ask(Q, stream=stream)).status_code == 200
+
+
+async def test_an_empty_partition_or_model_does_not_remove_every_answer():
+    # ?partition=$TENANT with TENANT unset. Without partitioning every answer's partition is "", so the call matched,
+    # and removed, all of them, which is what all=true is there to ask for.
+    h = Harness(admin_token="admin-secret")
+    await h.ask(Q)
+    await h.ask("Where is my order?")
+    for params in ({"partition": ""}, {"model": ""}, {"model": "m", "partition": ""}):
+        r = await h.http.delete("/admin/cache", params=params, headers=ADMIN)
+        assert r.status_code == 400 and "empty" in r.json()["error"]["message"], params
+    assert await h.store.size() == 2

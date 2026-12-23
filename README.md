@@ -281,7 +281,7 @@ API key is never accepted), and without it every `/admin` path is a 404.
 | `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
 | `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
-| `DELETE /admin/cache?all=true` | remove every answer (without a parameter the call is refused) |
+| `DELETE /admin/cache?all=true` | remove every answer (without a parameter, or with an empty one, the call is refused) |
 | `GET /admin/export` | every live answer with its vector, as JSON lines: every tenant's questions and answers, so keep the file as safe as the cache |
 | `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines are counted and skipped |
 

@@ -77,6 +77,11 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
         if model is None and partition is None and request.query_params.get("all") != "true":
             return JSONResponse({"error": {"message": "give model=, partition=, or all=true to remove every answer",
                                            "type": "invalid_request_error"}}, status_code=400)
+        if model == "" or partition == "":
+            # An unset shell variable, most likely. Without partitioning every answer's partition is "", so taking
+            # it as a value removed the whole cache.
+            return JSONResponse({"error": {"message": "model= and partition= must not be empty",
+                                           "type": "invalid_request_error"}}, status_code=400)
         return {"removed": await store.delete(model=model, partition=partition)}
 
     @app.post("/admin/lookup")
