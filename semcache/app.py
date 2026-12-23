@@ -65,6 +65,13 @@ def _not_json(name: str):
     raise ValueError(f"{name} is not JSON")
 
 
+def writable(doc):
+    """Raise when a document Python's JSON reader took cannot be written again: 1e999, read as infinity, or half of a
+    surrogate pair (an emoji cut in two). Such a request cannot be sent to the model, nor such an answer to a
+    client."""
+    json.dumps(doc, ensure_ascii=False, allow_nan=False).encode()
+
+
 class ModelStream(StreamingResponse):
     """A model's stream on its way to the client, closed however the response ends. A client that hangs up while a
     piece is being sent cancels the response with its body generator suspended (or not started), so the generator's
@@ -307,7 +314,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             return too_large()
         try:
             body = json.loads(raw, parse_constant=_not_json)
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            writable(body)
+        except (ValueError, RecursionError):   # ValueError covers bad JSON, bad UTF-8 and text that is not Unicode
             m.rejected.labels("bad-json").inc()
             return JSONResponse({"error": {"message": "body is not JSON", "type": "invalid_request_error"}}, 400)
         if not isinstance(body, dict):

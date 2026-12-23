@@ -655,3 +655,18 @@ def test_the_readme_names_every_rejection_reason():
                if line.startswith("| `semcache_rejected_total"))
     assert reasons == {"unauthorized", "too-large", "bad-json"}
     assert all(f"`{r}`" in row for r in reasons)
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"model":"m","temperature":0,"top_p":1e999,"messages":[{"role":"user","content":"hi"}]}',
+    b'{"model":"m","temperature":0,"messages":[{"role":"user","content":"hi \\ud83d"}]}',
+    b"[" * 200_000,
+], ids=["number-past-a-float", "half-an-emoji", "nested-too-deep"])
+async def test_a_body_that_cannot_be_sent_on_is_refused_with_a_400(raw):
+    """Python's JSON reader takes 1e999 (as infinity) and half of a surrogate pair, and the model's client refuses to
+    write either, so each was a 500; so was the RecursionError of a deeply nested body."""
+    h = Harness()
+    r = await h.http.post("/v1/chat/completions", content=raw)
+    assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+    assert h.primary.calls == 0 and h.embedder.calls == 0
+    assert h.metric("semcache_rejected_total", reason="bad-json") == 1
