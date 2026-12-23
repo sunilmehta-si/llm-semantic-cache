@@ -280,3 +280,25 @@ async def test_import_counts_a_line_that_is_not_an_answer_at_all_and_carries_on(
         r = await h.http.post("/admin/import", content=content.encode(), headers=ADMIN)
         assert r.status_code == 200, line[:20]
         assert r.json() == {"imported": 1, "expired": 0, "bad": 1}, line[:20]
+
+
+async def test_import_refuses_an_answer_that_could_not_be_served():
+    """The response was only checked to be an object. One whose usage, choices or message had the wrong type, or
+    that held a number JSON has no form for, was imported and then broke every request it was a hit for."""
+    import json
+
+    from tests.conftest import completion
+    src = Harness(admin_token="admin-secret")
+    await src.ask(Q)
+    good = json.loads((await src.http.get("/admin/export", headers=ADMIN)).text)
+    message = {"role": "assistant", "content": "x"}
+    for response in ({**completion(), "usage": 5}, {**completion(), "usage": {"completion_tokens": "many"}},
+                     {**completion(), "usage": {"completion_tokens": -1}}, {**completion(), "choices": None},
+                     {**completion(), "choices": ["text"]}, {"choices": [{"message": "text"}]},
+                     {"choices": [{"message": {**message, "content": 5}}]},
+                     {**completion(), "score": float("nan")}, {**completion(), "id": "\ud800"}):
+        h = Harness(admin_token="admin-secret")
+        r = await h.http.post("/admin/import", content=json.dumps({**good, "response": response}), headers=ADMIN)
+        assert r.json() == {"imported": 0, "expired": 0, "bad": 1}, response
+        for stream in (False, True):
+            assert (await h.ask(Q, stream=stream)).status_code == 200

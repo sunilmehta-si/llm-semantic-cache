@@ -18,7 +18,23 @@ from . import __version__
 from .embed import EmbedError, unit
 from .keys import CacheKey
 from .lookup import NoMetrics, decide
+from .sse import replay
 from .store import MemoryStore
+
+
+def check_servable(response):
+    """Raise unless an imported response can be served both ways a stored answer is: as JSON and as a stream. One
+    whose choices, message or usage has the wrong type, or that holds NaN, would be a 500 for every request it is a
+    hit for."""
+    if not isinstance(response, dict):
+        raise ValueError("response is not an object")
+    JSONResponse(response)
+    replay(response, include_usage=True)
+    for c in response.get("choices") or []:
+        if not isinstance((c.get("message") or {}).get("content"), str | list | None):
+            raise ValueError("content is not text")
+    if int((response.get("usage") or {}).get("completion_tokens") or 0) < 0:
+        raise ValueError("completion_tokens is negative")
 
 
 def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), keys=None):
@@ -147,11 +163,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                     raise ValueError("created is not a time")
                 # A time ahead of this clock (another pod's, skewed) would keep the answer past the TTL.
                 created = min(created, now)
-                if not isinstance(response, dict):
-                    raise ValueError("response is not an object")
+                check_servable(response)
                 if vec is not None and (d := await store.dim(key.space)) is not None and d != len(vec):
                     raise ValueError(f"vector of {len(vec)} numbers in a space of {d}")
-            except (ValueError, KeyError, TypeError, OverflowError, RecursionError, EmbedError):
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, EmbedError):
                 counts["bad"] += 1
                 return
             if now - created >= s.ttl_seconds:
