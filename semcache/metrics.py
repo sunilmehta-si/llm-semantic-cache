@@ -66,3 +66,10 @@ class Metrics:
         self.build_info = Gauge("semcache_build_info", "Always 1; the version label says which semcache is running",
                                 ["version"], registry=r)
         self.build_info.labels(__version__).set(1)
+        # A labelled counter does not exist until it is first counted, and rate() and increase() see no step when it
+        # then appears at 1. The ones an alert or the dashboard's hit rate reads by label start at 0.
+        for counter, values in ((self.requests, ("exact", "semantic", "miss", "bypass")),
+                                (self.store_errors, ("get", "search", "put")),
+                                (self.key_reloads, ("ok", "error"))):
+            for v in values:
+                counter.labels(v)
