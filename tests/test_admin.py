@@ -395,3 +395,32 @@ async def test_a_delete_redis_refuses_is_not_reported_as_removed():
         r = await h.http.delete("/admin/cache", params={"partition": "acme"}, headers=ADMIN)
         assert r.status_code == status and r.json().get("removed") == removed, r.text
     assert "READONLY" in r.json()["error"]["message"]
+
+
+async def test_an_imported_answer_goes_by_its_age_not_by_when_it_arrived():
+    """The memory store evicted, expired and exported in the order answers arrived. An export from Redis is in no
+    order, and a pod answers requests before its import runs: past SEMCACHE_MAX_ENTRIES the newest answers went
+    first, and an answer that had expired behind a live one was kept."""
+    import json
+    h = Harness(admin_token="admin-secret", ttl_seconds=3600, max_entries=3)
+    h.store.clock = h.clock
+    async def load(name, age):
+        row = import_row(h.clock.t - age, exact=name, question=name)
+        r = await h.http.post("/admin/import", content=json.dumps(row).encode(), headers=ADMIN)
+        assert r.json()["imported"] == 1
+
+    async def held():
+        text = (await h.http.get("/admin/export", headers=ADMIN)).text
+        return [json.loads(line)["question"] for line in text.splitlines()]
+
+    await load("new", 0)
+    await load("oldest", 3000)
+    await load("old", 2000)
+    assert await held() == ["oldest", "old", "new"]
+    await load("newer", 0)                                  # one too many: the oldest goes, not the first to arrive
+    assert await held() == ["old", "new", "newer"]
+    h.clock.t += 1700                                       # "old" is past its hour, the others are not
+    assert await h.store.size() == 2 and set(h.store.entries) == {"new", "newer"}
+    for _ in range(500):                                    # replacing an answer does not pile up its old ages
+        await load("new", 0)
+    assert await held() == ["newer", "new"] and len(h.store.ages) < 100
