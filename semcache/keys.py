@@ -2,8 +2,8 @@
 
 A chat request is split in two:
 
-- the scope: everything except the last user message. Model, system prompt, earlier turns, sampling settings,
-  max_tokens, response_format, stop, and any server-specific field. Only fields known not to change the answer
+- the scope: everything except the text of the last user message. Model, system prompt, earlier turns, sampling
+  settings, max_tokens, response_format, stop, and any server-specific field. Only fields known not to change the answer
   (IGNORED_FIELDS) are left out. Two requests can share an answer only if their scopes are identical.
 - the question: the text of the last user message. Only this is compared by meaning.
 
@@ -108,6 +108,9 @@ def cache_key(body: dict, embed_model: str = "", partition: str = "") -> CacheKe
     if fields.get("temperature") == 0:
         fields.pop("seed", None)   # greedy decoding does not sample, so the seed cannot change the answer
     scope = {"fields": fields, "history": msgs[:-1]}
+    asker = {k: v for k, v in msgs[-1].items() if k not in ("role", "content") and v is not None}
+    if asker:
+        scope["question_fields"] = asker   # the asker's name, or whatever else a server reads beside the text
     if partition:
         scope["partition"] = partition   # a tenant's answers are only ever served to that tenant
     scope = _digest(scope)

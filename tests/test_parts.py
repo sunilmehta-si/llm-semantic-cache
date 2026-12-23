@@ -440,3 +440,16 @@ async def test_a_vector_set_search_looks_past_answers_that_expired():
     assert found is not None and found[0].question == "q-live"
     assert found[1] == pytest.approx(2 * 0.985 - 1)
     assert [e for e, _ in store.r.ranked] == [b"live"]          # the dead were removed on the way
+
+
+def test_the_name_on_the_question_is_part_of_the_scope():
+    """OpenAI's messages take a name, which the model reads: "What is my name?" from Alice is not Bob's question."""
+    def key(**extra):
+        b = body("What is my name?")
+        b["messages"][-1].update(extra)
+        return cache_key(b)
+
+    assert key(name="alice").exact != key(name="bob").exact
+    assert key(name="alice").space != key(name="bob").space          # nor by meaning
+    assert key(name="alice").exact != key().exact
+    assert key(name=None) == key()
