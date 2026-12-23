@@ -33,7 +33,7 @@ not served (`semcache_max_age_refused_total`), and the answer the model then giv
 `max-age=0` the request always reaches the model, and its answer is stored for the next; `no-cache` neither
 looks nor stores.
 
-**Scope** is everything except the last user message: model, system prompt, earlier turns, `max_tokens`,
+**Scope** is everything except the text of the last user message: that message's `name`, model, system prompt, earlier turns, `max_tokens`,
 sampling settings, `response_format`, `stop`, and any field a server adds (vLLM's `top_k` or
 `chat_template_kwargs`, OpenAI's `reasoning_effort`). Only fields that cannot change the answer are left out:
 `stream`, `user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
@@ -47,6 +47,8 @@ Every response says what happened: `x-semcache: exact | semantic | miss | bypass
 ## Streaming
 
 `stream: true` requests are cached like any other; streaming and plain requests share answers.
+A request whose `stream_options` is not an object is a bypass (`x-semcache-bypass: invalid-stream-options`): the model
+server is left to refuse it.
 
 - **Hit.** The stored answer is sent as OpenAI chunk events, about a word per event, then `data: [DONE]`, with a
   usage event when `stream_options.include_usage` asks for one.
@@ -415,7 +417,8 @@ python -m bench.guard --pairs data/qqp.jsonl --results results/all-minilm-qqp.js
 
 \* not a guard check: measured here to see whether a word check can catch reordering.
 
-These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes and minus signs;
+These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes, minus
+signs, decimal commas ("1,5" is not "15"), a leading point (".5") and fractions written as one character ("½");
 the two benchmarks were not run again for that.
 
 - **On real questions it helps a little and costs little.** `numbers,negation` refuses 1 in 7 (all-minilm) or 1
