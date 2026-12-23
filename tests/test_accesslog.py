@@ -46,3 +46,19 @@ async def test_off_by_default(caplog):
     with caplog.at_level(logging.INFO, logger="semcache.access"):
         await h.ask(Q)
     assert lines(caplog) == []
+
+
+async def test_a_request_that_fails_inside_semcache_is_logged_too(caplog):
+    # "Every chat request writes one JSON line", but one that raised wrote none, and that is the one to look for.
+    import pytest
+    h = Harness(access_log=True)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    h.embedder.embed = broken
+    with caplog.at_level(logging.INFO, logger="semcache.access"):
+        with pytest.raises(RuntimeError):
+            await h.ask(Q, headers={"x-request-id": "r-1"})
+    (line,) = lines(caplog)
+    assert line["status"] == 500 and line["request_id"] == "r-1" and "result" not in line
