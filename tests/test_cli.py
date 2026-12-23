@@ -164,3 +164,20 @@ def test_one_version_everywhere(capsys):
     assert image.group(1) == f"v{version}"                          # the tag the release workflow will push
     changelog = (root / "CHANGELOG.md").read_text()
     assert re.search(r"^## \[(\S+)\]", changelog, re.M).group(1) == version
+
+
+async def test_a_newline_at_the_end_of_a_secret_is_not_part_of_it():
+    # kubectl create secret --from-file, and echo | base64, keep the file's last newline. With it the admin token
+    # matched no Authorization header (every call 401), and a model server's key made a header that cannot be sent:
+    # every call failed until the breaker opened.
+    from semcache.app import build_upstream
+    from semcache.config import Settings
+    from semcache.metrics import Metrics
+    from tests.conftest import Harness
+    s = Settings.from_env({"SEMCACHE_ADMIN_TOKEN": "tok\n", "SEMCACHE_UPSTREAM_API_KEY": "sk-1\r\n",
+                           "SEMCACHE_REDIS_PASSWORD": " pass word \n", "SEMCACHE_API_KEYS_FILE": "\n"})
+    r = await Harness(admin_token=s.admin_token).http.get("/admin/stats", headers={"authorization": "Bearer tok"})
+    assert r.status_code == 200
+    assert build_upstream(s, Metrics()).targets[0].client.headers["authorization"] == "Bearer sk-1"
+    assert s.redis_password == " pass word "            # spaces can be part of a password; its line end cannot
+    assert s.api_keys_file == ""

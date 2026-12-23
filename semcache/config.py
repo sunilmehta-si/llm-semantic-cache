@@ -59,7 +59,8 @@ class Settings:
             if raw is None:
                 continue
             try:
-                values[f.name] = _parse(type(f.default), raw)
+                # A value read from a file or a Secret often ends in a newline. A Redis password may hold spaces.
+                values[f.name] = _parse(type(f.default), raw.strip("\r\n" if f.name == "redis_password" else None))
             except ValueError:
                 raise ValueError(f"{name} must be {_KINDS[type(f.default)]}, got {raw!r}") from None
         s = cls(**values)
@@ -161,15 +162,15 @@ _KINDS = {int: "a whole number", float: "a number", str: "text", bool: "true or 
 
 def _parse(kind, raw: str):
     if kind is bool:
-        v = raw.strip().lower()
+        v = raw.lower()
         if v in ("1", "true", "yes", "on"):
             return True
         if v in ("0", "false", "no", "off", ""):
             return False
         raise ValueError(raw)
     if kind is float:
-        v = float(raw.strip())
+        v = float(raw)
         if not math.isfinite(v):   # nan compares false with everything, so it slipped past every range check
             raise ValueError(raw)
         return v
-    return kind(raw.strip()) if kind is not str else raw
+    return kind(raw)
