@@ -764,3 +764,16 @@ async def test_the_breaker_gauge_stays_1_until_a_trial_succeeds():
     h.clock.t += 31
     await h.ask("a trial that succeeds")
     assert await gauge() == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("status", [501, 524, 529])
+async def test_any_5xx_goes_to_the_fallback_and_counts_for_the_breaker(status, stream):
+    """524 is Cloudflare's timeout and 529 an overloaded server; only 500, 502, 503 and 504 were taken as failures,
+    and the others as proof that the server was well."""
+    h = Harness(fallback=True)
+    h.primary.status = status
+    for i in range(4):
+        r = await h.ask(f"q{i}", stream=stream)
+        assert r.status_code == 200 and r.headers["x-semcache-upstream"] == "fallback"
+    assert h.primary.calls == 3                  # and then its breaker was open
