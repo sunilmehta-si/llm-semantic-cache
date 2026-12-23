@@ -14,13 +14,18 @@ question, and under 2% of the paraphrase hits. They do nothing for word order ("
 needs a model that reads the two questions together, not a word check.
 """
 import re
+import unicodedata
 
 CHECKS = ("numbers", "negation")
 
 NEGATIONS = frozenset({"not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "cannot", "without"})
 # A number keeps its minus sign when the sign stands on its own ("-40", not the hyphen in "covid-19" or "1-2"),
-# so "-40 degrees" and "40 degrees" are different numbers.
-_TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|(?<![\w.,])-\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
+# so "-40 degrees" and "40 degrees" are different numbers, and ".5" its point. Fractions and superscripts written as
+# one character ("½ cup", "x²") are numbers too.
+_TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|(?<![\w.,])-(?:\d+(?:[.,]\d+)*|\.\d+)|(?<![\w.])\.\d+|\d+(?:[.,]\d+)*"
+                    "|[\u00b2\u00b3\u00b9\u00bc-\u00be\u2070\u2074-\u2079\u2080-\u2089\u2150-\u215e]")
+# Commas between groups of digits, 1,000 or the Indian 12,34,567; in "1,5 mg" the comma is a decimal point.
+_GROUPED = re.compile(r"-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?")
 
 
 # Apostrophes as phones and word processors type them: "can’t" from an iPhone keyboard was read as "can" and "t",
@@ -41,7 +46,19 @@ def tokens(text: str) -> list[str]:
 
 
 def _numbers(ts: list[str]) -> set[str]:
-    return {t.replace(",", "") for t in ts if t.lstrip("-")[:1].isdigit()}
+    out = set()
+    for t in ts:
+        digits = t.lstrip("-")
+        if not digits[:1].isnumeric() and digits[:1] != ".":
+            continue
+        if digits[0] == ".":
+            t = t.replace(".", "0.", 1)                    # .5 is 0.5
+        elif not digits[0].isdecimal():
+            t = f"{unicodedata.numeric(digits[0]):g}"      # ½ is 0.5, ² is 2
+        elif _GROUPED.fullmatch(t):
+            t = t.replace(",", "")
+        out.add(t)
+    return out
 
 
 def conflict(asked: str, stored: str, checks: tuple[str, ...]) -> str | None:

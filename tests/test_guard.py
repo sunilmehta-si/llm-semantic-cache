@@ -18,6 +18,16 @@ def test_tokens_split_contractions_into_not():
     ("Is 1,000 enough?", "Is 1000 enough?", None),                       # same number, other spelling
     ("What happens at -40 degrees?", "What happens at 40 degrees?", "numbers"),
     ("What happens at \u221240 degrees?", "What happens at -40 degrees?", None),   # the minus sign U+2212
+    ("Is a 1,5 mg dose safe?", "Is a 15 mg dose safe?", "numbers"),     # a decimal comma, not a thousands one
+    ("Is a .5 mg dose safe?", "Is a 5 mg dose safe?", "numbers"),
+    ("Is a .5 mg dose safe?", "Is a 0.5 mg dose safe?", None),
+    ("What happens at -.5 V?", "What happens at -0.5 V?", None),
+    ("Median of 1,2,3", "Median of 12,3", "numbers"),
+    ("Is 12,34,567 rupees taxed?", "Is 1234567 rupees taxed?", None),   # Indian grouping
+    ("Is 1,200.50 enough?", "Is 1200.50 enough?", None),
+    ("Ends in 5.", "Ends in 5", None),                                  # a full stop is not a decimal point
+    ("How much is \u00bd cup?", "How much is \u00bc cup?", "numbers"),
+    ("Graph of x\u00b2", "Graph of x\u00b3", "numbers"),
     ("Symptoms of covid-19", "Symptoms of covid 19", None),             # a hyphen is not a minus
     ("Takes 1-2 days", "Takes 1 to 2 days", None),
     ("Top 10 laptops", "Best laptops", "numbers"),
