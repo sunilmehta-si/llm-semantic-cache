@@ -65,6 +65,23 @@ def _not_json(name: str):
     raise ValueError(f"{name} is not JSON")
 
 
+class ModelStream(StreamingResponse):
+    """A model's stream on its way to the client, closed however the response ends. A client that hangs up while a
+    piece is being sent cancels the response with its body generator suspended (or not started), so the generator's
+    own clean-up does not run. With the access log on, each such client kept one of the pool's 100 connections, and
+    the model went on writing to it."""
+
+    def __init__(self, st: Stream, content, headers: dict):
+        super().__init__(content, media_type=st.content_type, headers=headers)
+        self.st = st
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.st.response.aclose()
+
+
 def bearer(key: str) -> dict:
     return {"authorization": f"Bearer {key}"} if key else {}
 
@@ -201,7 +218,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
         headers = {"x-semcache": result, "x-semcache-upstream": st.upstream, "cache-control": "no-cache",
                    **(extra or {})}
-        return StreamingResponse(body(), media_type=st.content_type, headers=headers)
+        return ModelStream(st, body(), headers)
 
     def unavailable(e: Exception) -> Response:
         return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
