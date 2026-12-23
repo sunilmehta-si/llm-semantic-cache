@@ -263,7 +263,7 @@ class RedisStore:
 
     async def _delete_batch(self, keys, model, partition) -> int:
         docs = await self.r.mget(keys)
-        n = 0
+        queued = 0
         async with self.r.pipeline(transaction=False) as p:
             for k, raw in zip(keys, docs, strict=True):
                 if raw is None:
@@ -274,10 +274,17 @@ class RedisStore:
                 k = k.decode() if isinstance(k, bytes) else k
                 p.unlink(k)
                 p.execute_command("VREM", self._vk(e.scope), k[len(self.prefix) + 3:])
-                n += 1
-            if n:
-                await p.execute(raise_on_error=False)
-        return n
+                queued += 1
+            replies = await p.execute(raise_on_error=False) if queued else []
+        # Two replies an answer, UNLINK's then VREM's. UNLINK's is how many keys went: 0 for an answer that expired
+        # in between, or the error of a Redis that refused, which must not read as a tenant's data erased. A VREM
+        # that fails leaves a vector without an answer, as an expiry does: the next search removes it.
+        removed = 0
+        for reply in replies[::2]:
+            if isinstance(reply, Exception):
+                raise reply
+            removed += int(reply)
+        return removed
 
     async def items(self):
         """Every live answer as (exact key, entry, vector or None), read a batch of keys at a time."""

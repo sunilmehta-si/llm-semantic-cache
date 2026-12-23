@@ -341,3 +341,57 @@ async def test_with_the_store_down_the_admin_api_says_so():
         assert r.status_code == 503, path
         assert r.json()["error"] == {"message": "the store failed: ConnectionError: Error 111 connecting to "
                                                 "redis:6379", "type": "store_unavailable"}
+
+
+async def test_a_delete_redis_refuses_is_not_reported_as_removed():
+    """The answers were removed in a pipeline whose errors were dropped, and every answer that matched was counted.
+    On a Redis that refuses the command (a replica after a failover, a user without the right) nothing was removed,
+    and an operator erasing a tenant's data was told all of it was."""
+    import json
+
+    from semcache.store import RedisStore
+    from tests.test_proxy import with_store
+    docs = {f"p:e:{k}": json.dumps({"scope": "s", "question": "q", "response": {}, "created": 1.0, "model": "m",
+                                    "partition": "acme"}).encode() for k in ("a", "b")}
+
+    class Pipeline:
+        def __init__(self, unlink):
+            self.unlink_reply, self.replies = unlink, []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        def unlink(self, key):
+            self.replies.append(self.unlink_reply)
+
+        def execute_command(self, *args):
+            self.replies.append(0)
+
+        async def execute(self, raise_on_error=True):
+            return self.replies
+
+    class Redis:
+        """What a delete by partition uses of a client; `unlink` is Redis's reply to each UNLINK."""
+
+        def __init__(self, unlink):
+            self.unlink = unlink
+
+        async def scan_iter(self, match, count):
+            for k in docs:
+                yield k.encode()
+
+        async def mget(self, keys):
+            return list(docs.values())
+
+        def pipeline(self, transaction):
+            return Pipeline(self.unlink)
+
+    readonly = Exception("READONLY You can't write against a read only replica.")
+    for reply, status, removed in ((1, 200, 2), (0, 200, 0), (readonly, 503, None)):   # 0: it expired just before
+        h = with_store(RedisStore(Redis(reply), ttl=60, prefix="p"), admin_token="admin-secret")
+        r = await h.http.delete("/admin/cache", params={"partition": "acme"}, headers=ADMIN)
+        assert r.status_code == status and r.json().get("removed") == removed, r.text
+    assert "READONLY" in r.json()["error"]["message"]
