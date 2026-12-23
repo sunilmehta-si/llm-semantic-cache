@@ -181,8 +181,9 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def pass_on(request: Request) -> dict:
         """The client headers the model should see too: request ids and trace context, so a trace that starts in
-        the client continues through the model server."""
-        return {h: request.headers[h] for h in passed_on if h in request.headers}
+        the client continues through the model server. Lines of one header are joined (tracestate may come on
+        several), and values are passed as the bytes they came as: httpx refuses text outside ASCII."""
+        return {h: ", ".join(request.headers.getlist(h)).encode("latin-1") for h in passed_on if h in request.headers}
 
     async def forward(body: dict, reason: str, headers: dict) -> Response:
         m.requests.labels("bypass").inc()

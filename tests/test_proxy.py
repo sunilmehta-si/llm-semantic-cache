@@ -696,3 +696,14 @@ async def test_no_cache_counts_on_any_cache_control_line():
     assert r.headers["x-semcache-bypass"] == "no-cache-header"
     r = await h.ask(Q, headers=[("cache-control", "no-transform"), ("cache-control", "max-age=0")])
     assert r.headers["x-semcache"] == "miss" and h.primary.calls == 3
+
+
+async def test_forwarded_headers_keep_every_line_and_any_byte():
+    """tracestate may come on several lines, and the second was dropped; a request id with a byte outside ASCII was
+    a 500, because httpx writes a text value as ASCII."""
+    h = Harness()
+    r = await h.ask(Q, headers=[("tracestate", "a=1"), ("tracestate", "b=2"),
+                                (b"x-request-id", "caf\u00e9".encode("latin-1"))])
+    assert r.status_code == 200
+    got = {k.lower(): v for k, v in h.primary.headers[-1].raw if k.lower() in (b"tracestate", b"x-request-id")}
+    assert got == {b"tracestate": b"a=1, b=2", b"x-request-id": b"caf\xe9"}
