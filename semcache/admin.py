@@ -128,6 +128,8 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 return
             try:
                 row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("not a JSON object")
                 # Text where text is compared: a question that is not would reach the guard on a later request (a
                 # 500 for a user), and a model or partition that is not could never be removed by ?model= or
                 # ?partition=.
@@ -149,7 +151,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                     raise ValueError("response is not an object")
                 if vec is not None and (d := await store.dim(key.space)) is not None and d != len(vec):
                     raise ValueError(f"vector of {len(vec)} numbers in a space of {d}")
-            except (ValueError, KeyError, TypeError, EmbedError):
+            except (ValueError, KeyError, TypeError, OverflowError, RecursionError, EmbedError):
                 counts["bad"] += 1
                 return
             if now - created >= s.ttl_seconds:

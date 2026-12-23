@@ -262,3 +262,21 @@ async def test_import_refuses_fields_of_the_wrong_type():
     assert r.json() == {"imported": 0, "expired": 0, "bad": 5}
     h.embedder.set("What is the return window for 2 items?", 5.0)
     assert (await h.ask("What is the return window for 2 items?")).status_code == 200
+
+
+def import_row(created, **changes):
+    return {"exact": "a" * 64, "space": "s", "question": "q", "response": {"choices": []}, "created": created,
+            "model": "m", "partition": "", "vector": None, **changes}
+
+
+async def test_import_counts_a_line_that_is_not_an_answer_at_all_and_carries_on():
+    """A line that is JSON but not an object (a stray number, a list), one nested too deep to read and a created
+    time too large for a float each stopped the import with a 500, with the answers after it not loaded."""
+    import json
+    for line in ("123", "[1]", "null", '"x"', "[" * 200_000, json.dumps(import_row(10**400))):
+        h = Harness(admin_token="admin-secret")
+        h.store.clock = h.clock
+        content = line + "\n" + json.dumps(import_row(h.clock.t))
+        r = await h.http.post("/admin/import", content=content.encode(), headers=ADMIN)
+        assert r.status_code == 200, line[:20]
+        assert r.json() == {"imported": 1, "expired": 0, "bad": 1}, line[:20]
