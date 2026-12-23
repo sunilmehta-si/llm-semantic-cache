@@ -83,18 +83,31 @@ class Assembler:
                 self.head[k] = chunk[k]
         if chunk.get("usage"):
             self.usage = chunk["usage"]
-        for c in chunk.get("choices") or []:
-            slot = self.choices.setdefault(c.get("index", 0), {"role": "assistant", "content": [],
-                                                               "finish_reason": None, "tool_calls": False})
-            delta = c.get("delta") or {}
-            if delta.get("role"):
-                slot["role"] = delta["role"]
-            if delta.get("content"):
-                slot["content"].append(delta["content"])
-            if delta.get("tool_calls"):
-                slot["tool_calls"] = True
-            if c.get("finish_reason"):
-                slot["finish_reason"] = c["finish_reason"]
+        choices = chunk.get("choices") or []
+        if not isinstance(choices, list) or not all(self._choice(c) for c in choices):
+            self.bad = True              # not a shape this can put together: passed on, never stored
+
+    def _choice(self, c) -> bool:
+        """Add one choice of a chunk to its slot. False when it is not of the shape OpenAI streams: raising here would
+        cut off a stream the client may well understand."""
+        if not isinstance(c, dict) or not isinstance(c.get("index", 0), int):
+            return False
+        slot = self.choices.setdefault(c.get("index", 0), {"role": "assistant", "content": [],
+                                                           "finish_reason": None, "tool_calls": False})
+        delta = c.get("delta") or {}
+        if not isinstance(delta, dict):
+            return False
+        if delta.get("role"):
+            slot["role"] = delta["role"]
+        if delta.get("content"):
+            if not isinstance(delta["content"], str):
+                return False
+            slot["content"].append(delta["content"])
+        if delta.get("tool_calls"):
+            slot["tool_calls"] = True
+        if c.get("finish_reason"):
+            slot["finish_reason"] = c["finish_reason"]
+        return True
 
     def completion(self) -> dict:
         doc = {**self.head, "object": "chat.completion", "choices": []}

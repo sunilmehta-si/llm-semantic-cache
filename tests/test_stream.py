@@ -5,12 +5,13 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
 from semcache.app import create_app
 from semcache.breaker import CircuitBreaker
 from semcache.sse import Assembler
 from semcache.upstream import Stream, Target, Upstream
-from tests.conftest import Clock, Harness
+from tests.conftest import Clock, FakeModel, Harness
 
 Q = "How long do I have to return an item?"
 
@@ -239,7 +240,6 @@ async def test_a_compressed_stream_reaches_the_client_decoded_and_is_stored():
     passed on raw: the client got gzip bytes without a Content-Encoding header, and the answer was never stored."""
     import gzip
 
-    from tests.conftest import FakeModel
 
     plain = FakeModel()
 
@@ -300,3 +300,37 @@ async def test_a_client_that_hangs_up_before_the_stream_starts_does_not_keep_the
              "query_string": b"", "root_path": "", "headers": [], "server": ("semcache", 80), "client": ("test", 1)}
     await h.app(scope, receive, send)
     assert Body.closed
+
+
+def chunk(**choice) -> bytes:
+    return b"data: " + json.dumps({"id": "c", "model": "m", "choices": [
+        {"index": 0, "delta": {}, "finish_reason": None, **choice}]}).encode() + b"\n\n"
+
+
+STOP = chunk(finish_reason="stop") + b"data: [DONE]\n\n"
+
+
+def streams(monkeypatch, raw: bytes) -> Harness:
+    """A Harness whose model streams these bytes."""
+    async def handler(self, request):
+        self.calls += 1
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=raw)
+
+    monkeypatch.setattr(FakeModel, "handler", handler)
+    return Harness()
+
+
+@pytest.mark.parametrize("odd", [
+    b'data: {"choices": [null]}\n\n',
+    b'data: {"choices": "none"}\n\n',
+    chunk(delta="It is"),
+    chunk(delta={"content": [{"type": "text", "text": "It is"}]}),      # content in parts, as Mistral streams it
+    chunk(index=None, delta={"content": "It is"}) + chunk(delta={"content": " 30"}),
+], ids=["null-choice", "choices-is-text", "delta-is-text", "content-parts", "null-index"])
+async def test_a_stream_semcache_cannot_read_still_reaches_the_client_whole(odd, monkeypatch):
+    raw = odd + chunk(delta={"content": " days."}) + STOP
+    h = streams(monkeypatch, raw)
+    r = await h.ask(Q, stream=True)
+    assert r.content == raw
+    assert h.metric("semcache_not_stored_total", reason="incomplete-stream") == 1
+    assert await h.store.size() == 0
