@@ -56,6 +56,8 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
         return "invalid-temperature"    # the model will refuse it; caching would hide that
     if temperature > max_temperature:
         return "temperature"
+    if not isinstance(body.get("stream_options"), dict | None):
+        return "invalid-stream-options"
     msgs = body.get("messages")
     if not isinstance(msgs, list) or not msgs or not isinstance(msgs[-1], dict) or msgs[-1].get("role") != "user":
         return "no-user-message"
@@ -66,12 +68,16 @@ def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
 
 def _temperature(value) -> float | None:
     """The request's temperature: null or absent is OpenAI's default of 1. None when it is not a finite number: float()
-    raised on a string or null, and the request got a 500."""
+    raised on a string or null, and on a whole number of 400 digits, and the request got a 500."""
     if value is None:
         return 1.0
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def text_of(content) -> str | None:

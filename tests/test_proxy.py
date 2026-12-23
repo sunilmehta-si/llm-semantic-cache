@@ -670,3 +670,19 @@ async def test_a_body_that_cannot_be_sent_on_is_refused_with_a_400(raw):
     assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
     assert h.primary.calls == 0 and h.embedder.calls == 0
     assert h.metric("semcache_rejected_total", reason="bad-json") == 1
+
+
+async def test_a_temperature_too_big_for_a_float_goes_to_the_model_not_a_500():
+    h = Harness()
+    r = await h.ask(Q, temperature=10 ** 400)          # a whole number has no limit in JSON, nor in Python
+    assert r.status_code == 200 and r.headers["x-semcache-bypass"] == "invalid-temperature"
+
+
+@pytest.mark.parametrize("options", ["yes", [1], 5])
+async def test_stream_options_that_are_not_an_object_go_to_the_model_to_refuse(options):
+    h = Harness()
+    h.primary.status = 400
+    r = await h.ask(Q, stream=True, stream_options=options)
+    assert r.status_code == 400 and r.headers["x-semcache"] == "bypass"
+    assert r.headers["x-semcache-bypass"] == "invalid-stream-options"
+    assert h.primary.bodies[-1]["stream_options"] == options      # as sent, for the model to judge
