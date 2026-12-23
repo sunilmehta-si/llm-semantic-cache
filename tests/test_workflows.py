@@ -67,3 +67,12 @@ def test_the_readme_tests_section_names_what_ci_runs():
         assert script in section and script in ci, script
     assert "promtool" in section and "promtool" in ci
     assert "ruff check" in ci and "osv" in ci.lower() and "docker build" in ci
+
+
+def test_a_failing_test_run_fails_the_build():
+    # GitHub runs a step without an explicit shell as `bash -e`, without pipefail: `pytest | tee` then exits with
+    # tee's status, 0, and failing tests passed the build. An explicit `shell: bash` adds -o pipefail.
+    for wf in WORKFLOWS:
+        text = wf.read_text()
+        if re.search(r"^\s+pytest .*\| tee ", text, re.M):
+            assert re.search(r"^defaults:\n  run:\n    shell: bash$", text, re.M), wf.name

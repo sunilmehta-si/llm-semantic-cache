@@ -1,5 +1,9 @@
 name: ci
 on: [push, pull_request]
+# shell: bash means `bash -eo pipefail`; the default is without pipefail, and `pytest | tee` passed whatever pytest said.
+defaults:
+  run:
+    shell: bash
 permissions:
   contents: read
 jobs:
