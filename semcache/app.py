@@ -170,6 +170,8 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def answer(reply: Reply, result: str, extra: dict | None = None) -> Response:
         headers = {"x-semcache": result, "x-semcache-upstream": reply.upstream, **(extra or {})}
+        if reply.retry_after:     # a client told to slow down needs to know for how long
+            headers["retry-after"] = reply.retry_after
         return Response(reply.body, status_code=reply.status, media_type=reply.content_type, headers=headers)
 
     def cached(entry, result: str, similarity: float, body: dict) -> Response:

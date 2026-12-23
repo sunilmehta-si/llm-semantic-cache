@@ -777,3 +777,21 @@ async def test_any_5xx_goes_to_the_fallback_and_counts_for_the_breaker(status, s
         r = await h.ask(f"q{i}", stream=stream)
         assert r.status_code == 200 and r.headers["x-semcache-upstream"] == "fallback"
     assert h.primary.calls == 3                  # and then its breaker was open
+
+
+async def test_the_models_retry_after_reaches_the_client():
+    from semcache.app import create_app
+    from semcache.breaker import CircuitBreaker
+    from semcache.upstream import Target, Upstream
+
+    async def busy(request):
+        return httpx.Response(429, headers={"retry-after": "7"}, json={"error": {"message": "slow down"}})
+
+    h = Harness()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(busy), base_url="http://model")
+    up = Upstream([Target("primary", client, CircuitBreaker(9, 30.0, h.clock))])
+    app = create_app(h.settings, embedder=h.embedder, store=h.store, upstream=up, metrics=h.metrics)
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://semcache")
+    for fields in ({}, {"stream": True}, {"temperature": 1}, {"temperature": 1, "stream": True}):
+        r = await h.ask(Q, **fields)
+        assert r.status_code == 429 and r.headers["retry-after"] == "7", fields

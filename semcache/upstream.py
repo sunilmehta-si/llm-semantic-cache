@@ -22,6 +22,7 @@ class Reply:
     content_type: str
     upstream: str   # primary, fallback or none
     seconds: float
+    retry_after: str = ""   # the server's own Retry-After, with a 429 or a 503
 
     def json(self):
         return json.loads(self.body)
@@ -84,7 +85,7 @@ class Upstream:
                 last = Reply(502, json.dumps(msg).encode(), "application/json", t.name, time.perf_counter() - start)
                 continue
             reply = Reply(r.status_code, r.content, r.headers.get("content-type", "application/json"), t.name,
-                          time.perf_counter() - start)
+                          time.perf_counter() - start, r.headers.get("retry-after", ""))
             if failed(r.status_code):
                 t.breaker.failure()
                 self._report(t.name, str(r.status_code))
@@ -130,7 +131,8 @@ class Upstream:
                     continue
                 finally:
                     await r.aclose()
-                reply = Reply(r.status_code, content, ctype, t.name, time.perf_counter() - start)
+                reply = Reply(r.status_code, content, ctype, t.name, time.perf_counter() - start,
+                              r.headers.get("retry-after", ""))
                 if failed(r.status_code):
                     t.breaker.failure()
                     self._report(t.name, str(r.status_code))
