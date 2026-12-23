@@ -383,7 +383,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     @app.get("/metrics")
     async def metrics_endpoint():
         for t in upstream.targets:
-            m.breaker.labels(t.name).set(1 if t.breaker.state == "open" else 0)
+            m.breaker.labels(t.name).set(0 if t.breaker.state == "closed" else 1)
         if isinstance(store, MemoryStore):
             m.entries.set(await store.size())
         return Response(generate_latest(m.registry), media_type=CONTENT_TYPE_LATEST)

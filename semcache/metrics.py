@@ -30,7 +30,7 @@ class Metrics:
         self.lookup = Histogram("semcache_lookup_seconds", "Time to embed and search, per cacheable request",
                                 buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5),
                                 registry=r)
-        self.breaker = Gauge("semcache_breaker_open", "1 while an upstream's circuit breaker is open", ["upstream"],
+        self.breaker = Gauge("semcache_breaker_open", "1 from a breaker's opening until a trial succeeds", ["upstream"],
                              registry=r)
         self.store_errors = Counter("semcache_store_errors_total",
                                     "Store calls that failed; the request was answered without the cache",

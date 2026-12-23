@@ -740,3 +740,27 @@ async def test_a_usage_that_is_not_counts_does_not_break_the_hit():
         await h.ask(Q)
         assert (await h.ask(Q)).headers["x-semcache"] == "exact"
         assert h.metric("semcache_tokens_saved_total") == 0
+
+
+async def test_the_breaker_gauge_stays_1_until_a_trial_succeeds():
+    """The alerts want it at 1 for a minute or two on end, longer than the 30 s reset: read as 0 while half-open, a
+    model server that is down looked fine from the reset until the next trial had failed."""
+    h = Harness()
+    h.primary.raise_error = True
+
+    async def gauge():
+        await h.http.get("/metrics")
+        return h.metric("semcache_breaker_open", upstream="primary")
+
+    assert await gauge() == 0
+    for i in range(3):
+        await h.ask(f"q{i}")
+    assert await gauge() == 1
+    h.clock.t += 31                              # half-open: nothing has shown that the server is back
+    assert await gauge() == 1
+    await h.ask("a trial that fails")
+    assert await gauge() == 1
+    h.primary.raise_error = False
+    h.clock.t += 31
+    await h.ask("a trial that succeeds")
+    assert await gauge() == 0
