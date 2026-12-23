@@ -44,6 +44,14 @@ def parse_keys(text: str, source: str = "keys file") -> dict[bytes, str]:
     return keys
 
 
+def read_keys(path: Path) -> dict[bytes, str]:
+    try:
+        text = path.read_text(encoding="utf-8-sig")   # with or without the mark Windows editors put in front
+    except UnicodeDecodeError:
+        raise KeyFileError(f"{path} is not UTF-8 text") from None
+    return parse_keys(text, str(path))
+
+
 class ApiKeys:
     """The keys in a file, re-read when the file changes, so a rotated Kubernetes Secret takes effect without a
     restart. The file is looked at no more than once every `recheck` seconds. A change that does not parse keeps the
@@ -52,7 +60,7 @@ class ApiKeys:
     def __init__(self, path: str, recheck: float = 10.0, clock=time.monotonic, on_reload=None):
         self.path, self.recheck, self.clock, self.on_reload = Path(path), recheck, clock, on_reload
         self.stamp = self._stamp()
-        self.keys = parse_keys(self.path.read_text(), str(self.path))
+        self.keys = read_keys(self.path)
         self.checked = self.clock()
 
     def _stamp(self):
@@ -68,7 +76,7 @@ class ApiKeys:
             stamp = self._stamp()
             if stamp == self.stamp:
                 return
-            keys = parse_keys(self.path.read_text(), str(self.path))
+            keys = read_keys(self.path)
         except (OSError, KeyFileError) as e:
             log.warning("keeping the %d keys already loaded: %s", len(self.keys), e)
             self._report("error")
