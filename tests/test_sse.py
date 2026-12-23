@@ -111,3 +111,24 @@ def test_content_in_parts_is_replayed():
     doc = completion([{"type": "text", "text": "30 days."}])
     deltas = [c["choices"][0]["delta"] for c in chunks(replay(doc))]
     assert {"content": [{"type": "text", "text": "30 days."}]} in deltas
+
+
+def test_logprobs_survive_a_stream_and_a_replay():
+    """A request with logprobs shares answers, streamed or not, with others that ask for them; a stored stream had
+    none, and a stored answer was replayed without them."""
+    t1, t2 = {"token": "30", "logprob": -0.1}, {"token": " days", "logprob": -0.2}
+    a = Assembler()
+    a.feed(sse({"delta": {"content": "30"}, "logprobs": {"content": [t1], "refusal": None}},
+               {"delta": {"content": " days"}, "logprobs": {"content": [t2], "refusal": None}},
+               {"delta": {}, "logprobs": None, "finish_reason": "stop"}))
+    doc = a.complete()
+    assert doc["choices"][0]["logprobs"] == {"content": [t1, t2], "refusal": None}
+    b = Assembler()
+    b.feed(b"".join(replay(doc)))
+    assert b.complete()["choices"][0]["logprobs"] == {"content": [t1, t2], "refusal": None}
+
+
+def test_an_answer_without_logprobs_has_none():
+    a = Assembler()
+    a.feed(b"".join(replay(completion())))
+    assert "logprobs" not in a.complete()["choices"][0]

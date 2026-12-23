@@ -37,7 +37,10 @@ def replay(doc: dict, include_usage: bool = False) -> list[bytes]:
         for piece in _PIECE.findall(text) if isinstance(text, str) else [text]:
             out.append(event({**base, "choices": [{"index": i, "delta": {"content": piece},
                                                    "finish_reason": None}]}))
-        out.append(event({**base, "choices": [{"index": i, "delta": {}, "finish_reason": c.get("finish_reason")}]}))
+        end = {"index": i, "delta": {}, "finish_reason": c.get("finish_reason")}
+        if c.get("logprobs"):            # all of them at once: the pieces above are words, not the model's tokens
+            end["logprobs"] = c["logprobs"]
+        out.append(event({**base, "choices": [end]}))
     if include_usage and doc.get("usage"):
         out.append(event({**base, "choices": [], "usage": doc["usage"]}))
     out.append(DONE)
@@ -98,7 +101,7 @@ class Assembler:
             return False
         slot = self.choices.setdefault(c.get("index", 0), {"role": "assistant", "content": [],
                                                            "finish_reason": None, "tool_calls": False,
-                                                           "extra": {}})
+                                                           "extra": {}, "logprobs": {}})
         delta = c.get("delta") or {}
         if not isinstance(delta, dict):
             return False
@@ -117,6 +120,14 @@ class Assembler:
             if not isinstance(v, str | list) or (pieces and type(v) is not type(pieces[0])):
                 return False             # audio, say: how its pieces add up is not known here
             pieces.append(v)
+        logprobs = c.get("logprobs") or {}
+        if not isinstance(logprobs, dict) or not all(v is None or isinstance(v, list) for v in logprobs.values()):
+            return False
+        for k, v in logprobs.items():
+            if slot["logprobs"].get(k) is None:
+                slot["logprobs"][k] = None if v is None else list(v)
+            elif v:
+                slot["logprobs"][k] += v
         if c.get("finish_reason"):
             slot["finish_reason"] = c["finish_reason"]
         return True
@@ -130,7 +141,10 @@ class Assembler:
                 msg[k] = "".join(pieces) if isinstance(pieces[0], str) else [x for p in pieces for x in p]
             if slot["tool_calls"]:
                 msg["tool_calls"] = [{"streamed": True}]   # marks it unstorable; the calls themselves are not kept
-            doc["choices"].append({"index": i, "message": msg, "finish_reason": slot["finish_reason"]})
+            choice = {"index": i, "message": msg, "finish_reason": slot["finish_reason"]}
+            if slot["logprobs"]:
+                choice["logprobs"] = slot["logprobs"]
+            doc["choices"].append(choice)
         if self.usage:
             doc["usage"] = self.usage
         return doc
