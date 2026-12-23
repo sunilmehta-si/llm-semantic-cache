@@ -115,12 +115,33 @@ class Settings:
                                  "fallback to use it")
         for name in ("upstream_url", "fallback_url", "embed_url"):
             url = getattr(self, name)
-            if url and not url.startswith(("http://", "https://")):
-                raise ValueError(f"SEMCACHE_{name.upper()} must start with http:// or https://, got {url!r}")
+            if not url and name == "fallback_url":
+                continue
+            _check_url(name, url, ("http", "https"))
             if urlsplit(url).path.rstrip("/").lower().endswith("/v1"):
                 # an OpenAI SDK's base URL; semcache adds /v1/... itself, and every call would go to /v1/v1/...
                 raise ValueError(f"SEMCACHE_{name.upper()} must not end in /v1: semcache adds /v1/chat/completions "
                                  f"and /v1/embeddings itself, got {hide_password(url)!r}")
+        if self.store == "redis":
+            _check_url("redis_url", self.redis_url, ("redis", "rediss", "unix"))
+
+
+def _check_url(name: str, url: str, schemes: tuple[str, ...]):
+    """Refuse a URL no call can be made to. The messages show the URL only while its password can be told apart."""
+    var = f"SEMCACHE_{name.upper()}"
+    if not url.startswith(tuple(f"{x}://" for x in schemes)):
+        wanted = " or ".join(f"{x}://" for x in schemes)
+        got = hide_password(url) if "://" in url or "@" not in url else "(not shown: it may hold a password)"
+        raise ValueError(f"{var} must start with {wanted}, got {got!r}")
+    if url.startswith("unix://"):
+        return   # a socket's path, no host
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname, parts.port   # .port raises for one that is not a number, or is out of range
+    except ValueError as e:
+        raise ValueError(f"{var} must be a URL with a valid host and port: {str(e).split(' as ')[0]}") from None
+    if not host and url.startswith("http"):   # redis:///0 is localhost to redis-py
+        raise ValueError(f"{var} must name a host, got {hide_password(url)!r}")
 
 
 # Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called

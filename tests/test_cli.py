@@ -181,3 +181,27 @@ async def test_a_newline_at_the_end_of_a_secret_is_not_part_of_it():
     assert build_upstream(s, Metrics()).targets[0].client.headers["authorization"] == "Bearer sk-1"
     assert s.redis_password == " pass word "            # spaces can be part of a password; its line end cannot
     assert s.api_keys_file == ""
+
+
+def test_a_url_that_cannot_be_called_stops_start_up_by_name():
+    # semcache config said these were fine. http://vllm:80a then stopped `semcache serve` with a traceback, and the
+    # others started a proxy whose every call failed.
+    import pytest
+
+    from semcache.config import Settings
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_FALLBACK_URL", "SEMCACHE_EMBED_URL"):
+        for url in ("http://vllm:80a", "http://vllm:99999", "http://", "http://:8000", "http://[::1", "vllm:8000"):
+            with pytest.raises(ValueError, match=f"{name} must "):
+                Settings.from_env({name: url})
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_EMBED_URL"):   # an empty fallback is no fallback; these are needed
+        with pytest.raises(ValueError, match=f"{name} must start with http"):
+            Settings.from_env({name: ""})
+    for url in ("redis:6379", "http://redis:6379", "", "redis://redis:63790000", "redis://:hunter2/x@redis:6379",
+                ":hunter2@redis:6379"):
+        code, out = run({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url})
+        assert code == 1 and "SEMCACHE_REDIS_URL must " in out and "hunter2" not in out, url
+    for url in ("redis://:pw@redis:6379/0", "rediss://redis", "unix:///run/redis.sock", "redis://[::1]:6379", "redis:///0"):
+        assert Settings.from_env({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}).redis_url == url
+    assert Settings.from_env({"SEMCACHE_REDIS_URL": ""}).store == "memory"   # not used, not checked
+    code, out = run({"SEMCACHE_UPSTREAM_URL": "ftp://bob:hunter2@gateway"})
+    assert code == 1 and "hunter2" not in out
