@@ -686,3 +686,13 @@ async def test_stream_options_that_are_not_an_object_go_to_the_model_to_refuse(o
     assert r.status_code == 400 and r.headers["x-semcache"] == "bypass"
     assert r.headers["x-semcache-bypass"] == "invalid-stream-options"
     assert h.primary.bodies[-1]["stream_options"] == options      # as sent, for the model to judge
+
+
+async def test_no_cache_counts_on_any_cache_control_line():
+    """A header may be sent on several lines, one directive each (RFC 9110 5.3); only the first was read."""
+    h = Harness()
+    await h.ask(Q)
+    r = await h.ask(Q, headers=[("cache-control", "no-transform"), ("cache-control", "no-cache")])
+    assert r.headers["x-semcache-bypass"] == "no-cache-header"
+    r = await h.ask(Q, headers=[("cache-control", "no-transform"), ("cache-control", "max-age=0")])
+    assert r.headers["x-semcache"] == "miss" and h.primary.calls == 3

@@ -8,7 +8,7 @@ import numpy as np
 
 from .embed import EmbedError
 from .guard import conflict
-from .keys import CacheKey, bypass_reason, cache_key
+from .keys import CacheKey, bypass_reason, cache_control, cache_key
 from .store import Entry
 
 
@@ -32,7 +32,7 @@ def max_age(headers) -> float | None:
     """Cache-Control: max-age=N from the client: it accepts stored answers at most N seconds old. A request with
     max-age=0 always reaches the model, and its answer is stored for the next request (no-cache would neither look
     nor store)."""
-    m = _MAX_AGE.search(headers.get("cache-control", "").lower())
+    m = _MAX_AGE.search(cache_control(headers))
     return float(m.group(1)) if m else None
 
 

@@ -42,9 +42,17 @@ class CacheKey:
             object.__setattr__(self, "space", self.scope)
 
 
+def cache_control(headers) -> str:
+    """The request's Cache-Control in lower case, its lines joined when it was sent on several (RFC 9110 5.3): a
+    proxy that adds a line of its own must not hide the client's no-cache."""
+    if hasattr(headers, "getlist"):
+        return ",".join(headers.getlist("cache-control")).lower()
+    return headers.get("cache-control", "").lower()
+
+
 def bypass_reason(body: dict, max_temperature: float, headers) -> str | None:
     """Why this request must go straight to the model, or None when it may be cached."""
-    cc = headers.get("cache-control", "").lower()
+    cc = cache_control(headers)
     if "no-cache" in cc or "no-store" in cc:
         return "no-cache-header"
     if body.get("tools") or body.get("functions"):
