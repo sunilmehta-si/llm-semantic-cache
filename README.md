@@ -273,7 +273,8 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 ## Admin API
 
 Off unless `SEMCACHE_ADMIN_TOKEN` is set; then every call needs `Authorization: Bearer` with that token (a client
-API key is never accepted), and without it every `/admin` path is a 404.
+API key is never accepted), and without it every `/admin` path is a 404. With Redis
+unreachable a call that needs it answers `503` and says what failed.
 
 | Call | What it does |
 |---|---|

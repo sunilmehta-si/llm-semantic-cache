@@ -314,3 +314,30 @@ async def test_an_empty_partition_or_model_does_not_remove_every_answer():
         r = await h.http.delete("/admin/cache", params=params, headers=ADMIN)
         assert r.status_code == 400 and "empty" in r.json()["error"]["message"], params
     assert await h.store.size() == 2
+
+
+class StoreDown:
+    """A store every call of which fails, as RedisStore's do with Redis unreachable."""
+
+    @staticmethod
+    def clock():
+        return 1000.0
+
+    def __getattr__(self, name):
+        async def fail(*args, **kwargs):
+            raise ConnectionError("Error 111 connecting to redis:6379")
+        return fail
+
+
+async def test_with_the_store_down_the_admin_api_says_so():
+    import json
+
+    from tests.test_proxy import with_store
+    h = with_store(StoreDown(), admin_token="admin-secret")
+    for method, path, content in (("GET", "/admin/stats", None), ("DELETE", "/admin/cache?all=true", None),
+                                  ("GET", "/admin/export", None),
+                                  ("POST", "/admin/import", json.dumps(import_row(1000.0)).encode())):
+        r = await h.http.request(method, path, content=content, headers=ADMIN)
+        assert r.status_code == 503, path
+        assert r.json()["error"] == {"message": "the store failed: ConnectionError: Error 111 connecting to "
+                                                "redis:6379", "type": "store_unavailable"}

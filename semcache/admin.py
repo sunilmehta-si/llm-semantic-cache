@@ -22,6 +22,18 @@ from .sse import replay
 from .store import MemoryStore
 
 
+class StoreFailed(Exception):
+    """A store call an admin request needs did not work: Redis unreachable, timed out, or refusing the command."""
+
+
+async def ask_store(call):
+    """A chat request goes on without the store; an operator's call is about the store, and is told what failed."""
+    try:
+        return await call
+    except Exception as e:
+        raise StoreFailed(f"the store failed: {type(e).__name__}: {e}") from e
+
+
 def check_servable(response):
     """Raise unless an imported response can be served both ways a stored answer is: as JSON and as a stream. One
     whose choices, message or usage has the wrong type, or that holds NaN, would be a 500 for every request it is a
@@ -49,6 +61,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                                 status_code=401, headers={"www-authenticate": "Bearer"})
         return None
 
+    @app.exception_handler(StoreFailed)
+    async def store_failed(_request: Request, e: StoreFailed):
+        return JSONResponse({"error": {"message": str(e), "type": "store_unavailable"}}, status_code=503)
+
     @app.get("/admin/stats")
     async def stats(request: Request):
         if (refused := allowed(request)) is not None:
@@ -56,7 +72,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
         return {
             "version": __version__,
             "store": "memory" if isinstance(store, MemoryStore) else "redis",
-            "entries": await store.size(),
+            "entries": await ask_store(store.size()),
             "in_flight": flight.in_flight(),
             "breakers": {t.name: t.breaker.state for t in upstream.targets},
             # how many client keys are in force: after a rotation, whether the new file was taken
@@ -82,7 +98,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
             # it as a value removed the whole cache.
             return JSONResponse({"error": {"message": "model= and partition= must not be empty",
                                            "type": "invalid_request_error"}}, status_code=400)
-        return {"removed": await store.delete(model=model, partition=partition)}
+        return {"removed": await ask_store(store.delete(model=model, partition=partition))}
 
     @app.post("/admin/lookup")
     async def lookup(request: Request, partition: str = ""):
@@ -121,6 +137,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
         file like the cache itself."""
         if (refused := allowed(request)) is not None:
             return refused
+        await ask_store(store.ping())   # before the 200 goes out: after it, a failure can only cut the file short
 
         async def lines():
             async for exact, e, vec in store.items():
@@ -169,7 +186,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 # A time ahead of this clock (another pod's, skewed) would keep the answer past the TTL.
                 created = min(created, now)
                 check_servable(response)
-                if vec is not None and (d := await store.dim(key.space)) is not None and d != len(vec):
+                if vec is not None and (d := await ask_store(store.dim(key.space))) is not None and d != len(vec):
                     raise ValueError(f"vector of {len(vec)} numbers in a space of {d}")
             except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, EmbedError):
                 counts["bad"] += 1
@@ -177,7 +194,7 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
             if now - created >= s.ttl_seconds:
                 counts["expired"] += 1
                 return
-            await store.put(key, vec, response, created=created)
+            await ask_store(store.put(key, vec, response, created=created))
             counts["imported"] += 1
 
         async for chunk in request.stream():
