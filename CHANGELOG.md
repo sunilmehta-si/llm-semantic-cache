@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## [0.4.0] - 2026-12-24
 
-Fixes since 0.3.1, each with a test that fails without it.
+Security and correctness fixes since 0.3.1, each with a test that fails without it. Upgrade if requests carry a `name`
+on the user message: one user could be served another's stored answer.
+
+On upgrade: stored answers to questions with a `name` are not found again, so those questions go to the model once
+more. Readiness in `deploy/semcache.yaml` is on `/healthz`. A model URL that ends in `/v1`, a URL without a host, and
+`SEMCACHE_FORWARD_HEADERS` naming Content-Length, Host or Accept-Encoding are refused at start-up.
 
 ### Security
 
