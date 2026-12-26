@@ -31,6 +31,9 @@ def test_tokens_split_contractions_into_not():
     ("Symptoms of covid-19", "Symptoms of covid 19", None),             # a hyphen is not a minus
     ("Takes 1-2 days", "Takes 1 to 2 days", None),
     ("Top 10 laptops", "Best laptops", "numbers"),
+    ("Can I take 2 tablets 2 times a day?", "Can I take 2 tablets a day?", "numbers"),   # the same number, once more
+    ("What is 2 + 2 + 2?", "What is 2 + 2?", "numbers"),
+    ("Is 2 plus 3 the same as 3 plus 2?", "Is 3 plus 2 the same as 2 plus 3?", None),
     ("Can I cancel my order?", "Can I not cancel my order?", "negation"),
     ("Why doesn't it start?", "Why does it start?", "negation"),
     ("Why won't it start?", "Why doesn't it start?", None),             # both negate
