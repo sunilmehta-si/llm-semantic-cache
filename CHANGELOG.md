@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+On upgrade: a stored answer to a request that wrote a whole number with a point (`"temperature": 0.0`) is not found
+again, so that request goes to the model once more. A model, fallback or embedding URL with a query (`?api-version=1`)
+is refused at start-up.
+
+### Fixed
+
+- **`temperature` 0.0 and 0 are one scope**, as are `top_p` 1.0 and 1: Python clients send the first and JavaScript
+  clients the second, and the two never shared an answer.
+- **A password in a model or embedding URL was logged with every call.** httpx logs each request at INFO with its URL,
+  and `semcache serve` shows INFO. It is written `(set)`, as `semcache config` writes it.
+- **The guard compares how often a number stands in a question**: "2 tablets 2 times a day" passed for "2 tablets a
+  day". It reads `can´t` and ``can`t`` as the negation `can't` is.
+- **The 503 with every breaker open carries `x-semcache`**, as every answer does. It was timed as `rejected` in
+  `semcache_request_seconds` while the request counter had it as a miss or a bypass, and its access log line had no
+  result.
+- **A redirect from the model server is counted by its status**, not as `outcome="ok"`: ok is a 200, as for a stream.
+- **A model, fallback or embedding URL with a query is refused at start-up.** `https://gateway/openai?api-version=1`
+  was called as `/openai?api-version=1/v1/chat/completions`.
+- `bench/guard.py` on pairs that all have one label reports a rate of 0; it divided by zero.
+
 ## [0.4.0] - 2026-12-24
 
 Security and correctness fixes since 0.3.1, each with a test that fails without it. Upgrade if requests carry a `name`
