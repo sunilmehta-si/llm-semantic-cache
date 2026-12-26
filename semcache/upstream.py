@@ -92,7 +92,8 @@ class Upstream:
                 last = reply
                 continue
             t.breaker.success()
-            self._report(t.name, "ok" if r.status_code < 400 else str(r.status_code))
+            # ok is a 200, as for a stream: a redirect (a gateway sending http to https) is no answer either
+            self._report(t.name, "ok" if r.status_code == 200 else str(r.status_code))
             return reply
         if last is None:
             raise NoUpstream("every upstream's circuit breaker is open")

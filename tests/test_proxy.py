@@ -814,3 +814,15 @@ async def test_a_503_with_every_breaker_open_says_what_the_cache_did():
         assert (h.metric("semcache_request_seconds_count", result=result)
                 == h.metric("semcache_requests_total", result=result)), result
     assert h.metric("semcache_request_seconds_count", result="rejected") == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_redirect_from_the_model_server_is_not_counted_as_ok(stream):
+    """A gateway that answers http with a redirect to https: every plain request got the 308 back while
+    semcache_upstream_requests_total counted the call as ok (a streamed one was counted by its status)."""
+    h = Harness()
+    h.primary.status = 308
+    r = await h.ask(Q, stream=stream)
+    assert r.status_code == 308 and r.headers["x-semcache-upstream"] == "primary"
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="308") == 1
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="ok") == 0
