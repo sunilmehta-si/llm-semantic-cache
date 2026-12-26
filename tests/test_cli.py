@@ -205,3 +205,26 @@ def test_a_url_that_cannot_be_called_stops_start_up_by_name():
     assert Settings.from_env({"SEMCACHE_REDIS_URL": ""}).store == "memory"   # not used, not checked
     code, out = run({"SEMCACHE_UPSTREAM_URL": "ftp://bob:hunter2@gateway"})
     assert code == 1 and "hunter2" not in out
+
+
+def test_a_password_in_a_model_url_is_not_logged_with_every_call(monkeypatch, caplog):
+    # httpx logs each request it sends at INFO, with the URL, and `semcache serve` shows INFO: a password written
+    # into SEMCACHE_UPSTREAM_URL (or the fallback's, or the embedding server's) was in the log once per model call,
+    # though `semcache config` and the settings' repr hide it.
+    import logging
+
+    import httpx
+    import uvicorn
+
+    from semcache.__main__ import main
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    main(["serve"])
+    secret = "hunter2" + "-secret"
+    model = httpx.Client(base_url=f"http://gateway:{secret}@model:8000",
+                         transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        model.post("/v1/chat/completions", json={})
+        model.post("http://model:8000/v1/embeddings", json={})
+    assert 'HTTP Request: POST http://gateway:(set)@model:8000/v1/chat/completions "HTTP/1.1 200 OK"' in caplog.text
+    assert 'HTTP Request: POST http://model:8000/v1/embeddings "HTTP/1.1 200 OK"' in caplog.text
+    assert secret not in caplog.text
