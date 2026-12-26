@@ -192,7 +192,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             else:
                 reply = await upstream.chat(body, headers)
         except NoUpstream as e:
-            return unavailable(e)
+            return unavailable(e, "bypass", {"x-semcache-bypass": reason})
         if isinstance(reply, Stream):
             return streamed(reply, "bypass", {"x-semcache-bypass": reason})
         return answer(reply, "bypass", {"x-semcache-bypass": reason})
@@ -226,9 +226,12 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
                    **(extra or {})}
         return ModelStream(st, body(), headers)
 
-    def unavailable(e: Exception) -> Response:
+    def unavailable(e: Exception, result: str, extra: dict | None = None) -> Response:
+        """The 503 for a request no model server could be asked about. It says what the cache did, as every other
+        answer does: without x-semcache it was timed as "rejected" while the request counter had it as a miss."""
         return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
-                            headers={"retry-after": str(int(s.breaker_reset_seconds))})
+                            headers={"x-semcache": result, **(extra or {}),
+                                     "retry-after": str(int(s.breaker_reset_seconds))})
 
     def too_large() -> Response:
         return JSONResponse({"error": {"message": f"request body is over {s.max_body_bytes} bytes",
@@ -288,7 +291,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         try:
             reply = await upstream.stream(body, headers)
         except NoUpstream as e:
-            return unavailable(e)
+            return unavailable(e, "miss")
         if isinstance(reply, Reply):
             m.not_stored.labels("status").inc()
             return answer(reply, "miss")
@@ -348,7 +351,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
             reply, shared = await flight.do(key.exact, generate)
         except NoUpstream as e:
             m.requests.labels("miss").inc()
-            return unavailable(e)
+            return unavailable(e, "miss")
         m.requests.labels("miss").inc()
         if shared:
             m.shared.inc()

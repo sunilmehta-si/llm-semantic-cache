@@ -64,3 +64,18 @@ def test_overhead_questions_are_far_apart_and_hits_share_their_words():
     assert sims.max() < 0.95                                  # every "miss" question is a miss
     base = np.array(stub.embedding(BASE_Q + "?"))
     assert base @ np.array(stub.embedding(BASE_Q + "!!!")) > 0.9999
+
+
+def test_the_guard_benchmark_takes_pairs_that_all_have_one_label():
+    # A pairs file of paraphrases only (or of different questions only) went through bench/threshold.py, which
+    # reports a rate over no pairs as 0, and then stopped bench/guard.py with a ZeroDivisionError.
+    from bench.guard import evaluate
+    pairs = [{"q1": "refund window in 2024?", "q2": "refund window for 2024?", "label": 1},
+             {"q1": "tax rules for 2024", "q2": "tax rules for 2025", "label": 1}]
+    sims, labels = [0.97, 0.96], [1, 1]
+    assert sweep(sims, labels, [0.95])[0]["false_hit_rate"] == 0.0
+    none, numbers = evaluate(pairs, sims, labels, 0.95, sets=[(), ("numbers",)])
+    assert (none["hits"], none["hit_rate"], none["false_hit_rate"]) == (2, 1.0, 0.0)
+    assert (numbers["hits"], numbers["hit_rate"], numbers["false_hit_rate"]) == (1, 0.5, 0.0)
+    different = evaluate([{**p, "label": 0} for p in pairs], sims, [0, 0], 0.95, sets=[()])[0]
+    assert (different["false_hits"], different["hit_rate"], different["false_hit_rate"]) == (2, 0.0, 1.0)

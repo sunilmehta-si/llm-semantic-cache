@@ -142,6 +142,11 @@ def _check_url(name: str, url: str, schemes: tuple[str, ...]):
         raise ValueError(f"{var} must be a URL with a valid host and port: {str(e).split(' as ')[0]}") from None
     if not host and url.startswith("http"):   # redis:///0 is localhost to redis-py
         raise ValueError(f"{var} must name a host, got {hide_password(url)!r}")
+    if "?" in url and url.startswith("http"):
+        # httpx puts the path at the end of the URL: https://gateway/openai?api-version=1 was called as
+        # /openai?api-version=1/v1/chat/completions. The URL is not shown: a query is where a gateway's key goes.
+        raise ValueError(f"{var} must not have a query (the part from the ?): semcache adds /v1/chat/completions "
+                         "and /v1/embeddings to the URL, and they would end up inside the query")
 
 
 # Kubernetes gives every pod variables for each Service in its namespace, named after the Service: one called

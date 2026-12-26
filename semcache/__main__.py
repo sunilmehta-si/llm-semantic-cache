@@ -61,6 +61,18 @@ def _seconds(raw: str) -> float:
     return v
 
 
+def hide_url_passwords(record) -> bool:
+    """A filter for httpx's logger. httpx logs every request it sends at INFO, with the URL, and serve shows INFO: a
+    password written into the model's or the embedding server's URL (http://user:PASSWORD@host) was in the log once
+    per call, though `semcache config` and the settings' repr hide it."""
+    import httpx
+
+    from .config import hide_password
+    if isinstance(record.args, tuple):
+        record.args = tuple(hide_password(str(a)) if isinstance(a, httpx.URL) else a for a in record.args)
+    return True
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["config"]:
@@ -85,6 +97,7 @@ def main(argv=None):
     from .app import create_app
     from .config import unknown_variables
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx").addFilter(hide_url_passwords)
     for name in unknown_variables():
         logging.getLogger("semcache").warning("%s is not a semcache setting and is ignored (a typo?)", name)
     try:

@@ -4,8 +4,8 @@ An embedding scores two questions as close when they share most of their words, 
 that change the answer: a different year or amount, or a "not". The guard compares the asked question with the
 stored one and refuses the hit when one of the checks it is given finds such a difference:
 
-  numbers    the questions do not hold the same numbers ("tax rules for 2024" / "tax rules for 2025", "-40 degrees"
-             / "40 degrees")
+  numbers    the questions do not hold the same numbers, each as often ("tax rules for 2024" / "tax rules for
+             2025", "-40 degrees" / "40 degrees", "2 tablets 2 times a day" / "2 tablets a day")
   negation   one question negates and the other does not ("can I cancel" / "can I not cancel")
 
 Measured on the threshold benchmark's pairs (bench/guard.py, results/guard-*.json): on Quora Question Pairs at 0.95
@@ -15,6 +15,7 @@ needs a model that reads the two questions together, not a word check.
 """
 import re
 import unicodedata
+from collections import Counter
 
 CHECKS = ("numbers", "negation")
 
@@ -29,8 +30,9 @@ _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?")
 
 
 # Apostrophes as phones and word processors type them: "can’t" from an iPhone keyboard was read as "can" and "t",
-# so the negation check saw no "not" in it.
-_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'",
+# so the negation check saw no "not" in it. The same for the acute accent and the backtick, the keys beside the
+# apostrophe that many type in its place ("can´t", "can`t").
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'", "\u00b4": "'", "`": "'",
                               "\u2212": "-"})   # and the typographic minus sign, for numbers
 
 
@@ -45,8 +47,10 @@ def tokens(text: str) -> list[str]:
     return out
 
 
-def _numbers(ts: list[str]) -> set[str]:
-    out = set()
+def _numbers(ts: list[str]) -> Counter:
+    """The numbers and how often each stands there: as a set, "2 tablets 2 times a day" held the same numbers as
+    "2 tablets a day", and "2 + 2 + 2" the same as "2 + 2"."""
+    out = Counter()
     for t in ts:
         digits = t.lstrip("-")
         if not digits[:1].isnumeric() and digits[:1] != ".":
@@ -57,7 +61,7 @@ def _numbers(ts: list[str]) -> set[str]:
             t = f"{unicodedata.numeric(digits[0]):g}"      # ½ is 0.5, ² is 2
         elif _GROUPED.fullmatch(t):
             t = t.replace(",", "")
-        out.add(t)
+        out[t] += 1
     return out
 
 

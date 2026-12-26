@@ -795,3 +795,34 @@ async def test_the_models_retry_after_reaches_the_client():
     for fields in ({}, {"stream": True}, {"temperature": 1}, {"temperature": 1, "stream": True}):
         r = await h.ask(Q, **fields)
         assert r.status_code == 429 and r.headers["retry-after"] == "7", fields
+
+
+async def test_a_503_with_every_breaker_open_says_what_the_cache_did():
+    """ "Every response says what happened", but the 503 semcache answers itself carried no x-semcache: it was timed
+    as "rejected" in semcache_request_seconds while semcache_requests_total counted it as a miss or a bypass, and
+    its access log line had no result."""
+    h = Harness()
+    h.primary.raise_error = True
+    for i in range(3):
+        await h.ask(f"q{i}")
+    for fields, result, reason in (({}, "miss", None), ({"stream": True}, "miss", None),
+                                   ({"temperature": 1}, "bypass", "temperature")):
+        r = await h.ask("q-after", **fields)
+        assert r.status_code == 503 and r.headers["retry-after"] == "30"
+        assert r.headers["x-semcache"] == result and r.headers.get("x-semcache-bypass") == reason, fields
+    for result in ("miss", "bypass"):
+        assert (h.metric("semcache_request_seconds_count", result=result)
+                == h.metric("semcache_requests_total", result=result)), result
+    assert h.metric("semcache_request_seconds_count", result="rejected") == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_redirect_from_the_model_server_is_not_counted_as_ok(stream):
+    """A gateway that answers http with a redirect to https: every plain request got the 308 back while
+    semcache_upstream_requests_total counted the call as ok (a streamed one was counted by its status)."""
+    h = Harness()
+    h.primary.status = 308
+    r = await h.ask(Q, stream=stream)
+    assert r.status_code == 308 and r.headers["x-semcache-upstream"] == "primary"
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="308") == 1
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="ok") == 0

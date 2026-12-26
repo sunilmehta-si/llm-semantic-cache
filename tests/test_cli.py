@@ -205,3 +205,42 @@ def test_a_url_that_cannot_be_called_stops_start_up_by_name():
     assert Settings.from_env({"SEMCACHE_REDIS_URL": ""}).store == "memory"   # not used, not checked
     code, out = run({"SEMCACHE_UPSTREAM_URL": "ftp://bob:hunter2@gateway"})
     assert code == 1 and "hunter2" not in out
+
+
+def test_a_model_url_with_a_query_stops_start_up():
+    # httpx adds the path to the end of the URL: with https://gateway/openai?api-version=1 every call went to
+    # /openai?api-version=1/v1/chat/completions, the path inside the query, and the gateway answered 404 to each.
+    import pytest
+
+    from semcache.config import Settings
+    key = "sub" + "-key-123"
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_FALLBACK_URL", "SEMCACHE_EMBED_URL"):
+        for url in ("https://gateway.example/openai?api-version=1", "http://vllm:8000?", f"http://vllm:8000/?key={key}"):
+            with pytest.raises(ValueError, match=f"{name} must not have a query") as refused:
+                Settings.from_env({name: url})
+            assert key not in str(refused.value)      # a query is where a gateway's key goes
+    url = "redis://redis:6379/0?protocol=3"            # redis-py reads its options from the query
+    assert Settings.from_env({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}).redis_url == url
+
+
+def test_a_password_in_a_model_url_is_not_logged_with_every_call(monkeypatch, caplog):
+    # httpx logs each request it sends at INFO, with the URL, and `semcache serve` shows INFO: a password written
+    # into SEMCACHE_UPSTREAM_URL (or the fallback's, or the embedding server's) was in the log once per model call,
+    # though `semcache config` and the settings' repr hide it.
+    import logging
+
+    import httpx
+    import uvicorn
+
+    from semcache.__main__ import main
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    main(["serve"])
+    secret = "hunter2" + "-secret"
+    model = httpx.Client(base_url=f"http://gateway:{secret}@model:8000",
+                         transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        model.post("/v1/chat/completions", json={})
+        model.post("http://model:8000/v1/embeddings", json={})
+    assert 'HTTP Request: POST http://gateway:(set)@model:8000/v1/chat/completions "HTTP/1.1 200 OK"' in caplog.text
+    assert 'HTTP Request: POST http://model:8000/v1/embeddings "HTTP/1.1 200 OK"' in caplog.text
+    assert secret not in caplog.text

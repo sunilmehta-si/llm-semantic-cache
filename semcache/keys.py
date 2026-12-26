@@ -139,7 +139,10 @@ def cache_key(body: dict, embed_model: str = "", partition: str = "") -> CacheKe
     hits, which need no vector, carry on."""
     msgs = body["messages"]
     question = text_of(msgs[-1]["content"])
-    fields = {k: v for k, v in body.items() if k not in IGNORED_FIELDS}
+    # A whole number is one setting however it is written: Python clients send temperature 0.0 and top_p 1.0 where
+    # JavaScript ones send 0 and 1, and the digest of the text kept the two from ever sharing an answer.
+    fields = {k: int(v) if isinstance(v, float) and v.is_integer() else v
+              for k, v in body.items() if k not in IGNORED_FIELDS}
     if fields.get("temperature") == 0:
         fields.pop("seed", None)   # greedy decoding does not sample, so the seed cannot change the answer
     scope = {"fields": fields, "history": msgs[:-1]}

@@ -37,7 +37,8 @@ looks nor stores.
 sampling settings, `response_format`, `stop`, and any field a server adds (vLLM's `top_k` or
 `chat_template_kwargs`, OpenAI's `reasoning_effort`). Only fields that cannot change the answer are left out:
 `stream`, `user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
-`temperature` is 0. Only the last user message is compared by meaning. So "What is
+`temperature` is 0; a whole number is the same setting with or without a point (`temperature: 0.0`).
+Only the last user message is compared by meaning. So "What is
 the refund window?" under one shop's system prompt never gets the answer written for another shop, and the
 same question after a different conversation is a different question.
 
@@ -194,7 +195,7 @@ Every setting is an environment variable. `semcache config` prints the ones in f
 
 | Variable | Default | |
 |---|---|---|
-| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway; without `/v1`, which semcache adds |
+| `SEMCACHE_UPSTREAM_URL` | `http://localhost:8000` | the OpenAI-compatible model server: vLLM, llm-d, Ollama, a gateway; without `/v1`, which semcache adds, and without a query (`?...`) |
 | `SEMCACHE_UPSTREAM_API_KEY` | (none) | bearer token sent to it |
 | `SEMCACHE_FALLBACK_URL` | (empty) | a second server, tried when the first fails or its breaker is open |
 | `SEMCACHE_FALLBACK_MODEL` | (empty) | model name sent to the fallback; empty keeps the request's |
@@ -376,10 +377,12 @@ An embedding hardly sees the one word that changes an answer. `SEMCACHE_GUARD` t
 word checks that a semantic hit must also pass; a hit that fails one goes to the model as a miss and counts in
 `semcache_guard_refused_total{check}`. Exact hits are not checked.
 
-- `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025, and
-  "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a minus).
+- `numbers`: both questions hold the same numbers, each as often. "Tax brackets for 2024" never gets the answer for
+  2025, "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a
+  minus), and "2 tablets 2 times a day" never gets the answer for "2 tablets a day".
 - `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
-  apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one.
+  apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one, and so do the accent and the
+  backtick typed in its place ("can´t").
 
 ```bash
 SEMCACHE_GUARD=numbers,negation semcache ...
@@ -418,8 +421,8 @@ python -m bench.guard --pairs data/qqp.jsonl --results results/all-minilm-qqp.js
 \* not a guard check: measured here to see whether a word check can catch reordering.
 
 These were measured with the checks of v0.3.1. Since then the guard also reads curly apostrophes, minus
-signs, decimal commas ("1,5" is not "15"), a leading point (".5") and fractions written as one character ("½");
-the two benchmarks were not run again for that.
+signs, decimal commas ("1,5" is not "15"), a leading point (".5") and fractions written as one character ("½"),
+and counts how often a number appears; the two benchmarks were not run again for that.
 
 - **On real questions it helps a little and costs little.** `numbers,negation` refuses 1 in 7 (all-minilm) or 1
   in 9 (nomic-embed-text) of the hits for a different question, and under 2% of the paraphrase hits.
