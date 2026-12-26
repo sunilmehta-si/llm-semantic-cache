@@ -43,8 +43,10 @@ def evaluate(pairs: list[dict], sims: list[float], labels: list[int], threshold:
             if not refused(p["q1"], p["q2"], checks):
                 hits += lab
                 false += 1 - lab
-        rows.append({"checks": list(checks), "hits": hits, "false_hits": false, "hit_rate": hits / pos,
-                     "false_hit_rate": false / neg, "precision": hits / (hits + false) if hits + false else 1.0})
+        # A rate over no pairs is 0, as bench/threshold.py's sweep has it: a file of paraphrases only is a fair input.
+        rows.append({"checks": list(checks), "hits": hits, "false_hits": false, "hit_rate": hits / pos if pos else 0.0,
+                     "false_hit_rate": false / neg if neg else 0.0,
+                     "precision": hits / (hits + false) if hits + false else 1.0})
     return rows
 
 
