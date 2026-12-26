@@ -207,6 +207,22 @@ def test_a_url_that_cannot_be_called_stops_start_up_by_name():
     assert code == 1 and "hunter2" not in out
 
 
+def test_a_model_url_with_a_query_stops_start_up():
+    # httpx adds the path to the end of the URL: with https://gateway/openai?api-version=1 every call went to
+    # /openai?api-version=1/v1/chat/completions, the path inside the query, and the gateway answered 404 to each.
+    import pytest
+
+    from semcache.config import Settings
+    key = "sub" + "-key-123"
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_FALLBACK_URL", "SEMCACHE_EMBED_URL"):
+        for url in ("https://gateway.example/openai?api-version=1", "http://vllm:8000?", f"http://vllm:8000/?key={key}"):
+            with pytest.raises(ValueError, match=f"{name} must not have a query") as refused:
+                Settings.from_env({name: url})
+            assert key not in str(refused.value)      # a query is where a gateway's key goes
+    url = "redis://redis:6379/0?protocol=3"            # redis-py reads its options from the query
+    assert Settings.from_env({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}).redis_url == url
+
+
 def test_a_password_in_a_model_url_is_not_logged_with_every_call(monkeypatch, caplog):
     # httpx logs each request it sends at INFO, with the URL, and `semcache serve` shows INFO: a password written
     # into SEMCACHE_UPSTREAM_URL (or the fallback's, or the embedding server's) was in the log once per model call,
