@@ -380,7 +380,8 @@ word checks that a semantic hit must also pass; a hit that fails one goes to the
 - `numbers`: both questions hold the same numbers. "Tax brackets for 2024" never gets the answer for 2025, and
   "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a minus).
 - `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
-  apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one.
+  apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one, and so do the accent and the
+  backtick typed in its place ("can´t").
 
 ```bash
 SEMCACHE_GUARD=numbers,negation semcache ...

@@ -29,8 +29,9 @@ _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?")
 
 
 # Apostrophes as phones and word processors type them: "can’t" from an iPhone keyboard was read as "can" and "t",
-# so the negation check saw no "not" in it.
-_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'",
+# so the negation check saw no "not" in it. The same for the acute accent and the backtick, the keys beside the
+# apostrophe that many type in its place ("can´t", "can`t").
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff07": "'", "\u00b4": "'", "`": "'",
                               "\u2212": "-"})   # and the typographic minus sign, for numbers
 
 

@@ -36,6 +36,9 @@ def test_tokens_split_contractions_into_not():
     ("Why won't it start?", "Why doesn't it start?", None),             # both negate
     ("Why can\u2019t I cancel?", "Why can I cancel?", "negation"),       # a phone keyboard's apostrophe
     ("Why can\u2019t I cancel?", "Why can't I cancel?", None),
+    ("Why can\u00b4t I cancel?", "Why can I cancel?", "negation"),       # the accent key beside it, on many layouts
+    ("Why can`t I cancel?", "Why can I cancel?", "negation"),
+    ("Why can\u00b4t I cancel?", "Why can't I cancel?", None),
     ("Flights from Paris to Rome", "Flights from Rome to Paris", None),  # word order: not a word check
 ])
 def test_conflict(asked, stored, want):
