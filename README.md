@@ -37,7 +37,8 @@ looks nor stores.
 sampling settings, `response_format`, `stop`, and any field a server adds (vLLM's `top_k` or
 `chat_template_kwargs`, OpenAI's `reasoning_effort`). Only fields that cannot change the answer are left out:
 `stream`, `user`, `metadata`, `stream_options`, `n: 1`, `service_tier`, `store`, `prompt_cache_key`, and `seed` when
-`temperature` is 0. Only the last user message is compared by meaning. So "What is
+`temperature` is 0; a whole number is the same setting with or without a point (`temperature: 0.0`).
+Only the last user message is compared by meaning. So "What is
 the refund window?" under one shop's system prompt never gets the answer written for another shop, and the
 same question after a different conversation is a different question.
 

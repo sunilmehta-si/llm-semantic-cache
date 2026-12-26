@@ -220,6 +220,16 @@ def test_the_seed_does_not_matter_when_decoding_is_greedy():
     assert cache_key(body("Q", temperature=0.5, seed=1)).scope != cache_key(body("Q", temperature=0.5, seed=2)).scope
 
 
+def test_a_whole_number_written_with_a_point_is_the_same_setting():
+    # Python clients send temperature 0.0 where JavaScript ones send 0: one JSON number, but two scopes, so the two
+    # never shared an answer.
+    floats = body("Q", temperature=0.0, top_p=1.0, max_tokens=100.0, presence_penalty=-0.0)
+    ints = body("Q", temperature=0, top_p=1, max_tokens=100, presence_penalty=0)
+    assert cache_key(floats) == cache_key(ints)
+    assert cache_key(body("Q", top_p=0.9)).scope != cache_key(body("Q", top_p=1)).scope
+    assert cache_key(body("Q", logprobs=True)).scope != cache_key(body("Q", logprobs=1)).scope   # true is not 1
+
+
 def test_readme_lists_the_fields_left_out_of_the_scope():
     from pathlib import Path
 
