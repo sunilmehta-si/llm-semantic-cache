@@ -244,3 +244,57 @@ def test_a_password_in_a_model_url_is_not_logged_with_every_call(monkeypatch, ca
     assert 'HTTP Request: POST http://gateway:(set)@model:8000/v1/chat/completions "HTTP/1.1 200 OK"' in caplog.text
     assert 'HTTP Request: POST http://model:8000/v1/embeddings "HTTP/1.1 200 OK"' in caplog.text
     assert secret not in caplog.text
+
+
+def test_a_url_the_http_client_refuses_stops_start_up_by_name():
+    # `semcache config` called these fine; then serve ended in a traceback, or every call it made failed.
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_FALLBACK_URL", "SEMCACHE_EMBED_URL"):
+        for url in ("http://model server:8000", "http://model :8000", "http://mo\ndel:8000", "http://10.0.0.300:8000",
+                    "http://xn--a:8000", "http://model:0", "http://bob:hunter2@10.0.0.300"):
+            code, out = run({name: url})
+            assert code == 1 and out.startswith(f"error: {name} must be a URL with a valid host and port"), (url, out)
+            assert "hunter2" not in out
+        for url in ("http://model_1.example:8000/openai", "http://mödel:8000", "http://[::1]:8000", "http://10.0.0.3"):
+            assert run({name: url})[0] == 0, url
+
+
+async def test_a_key_that_cannot_be_sent_in_a_header_stops_start_up_by_name():
+    # A model server's key outside ASCII stopped `semcache serve` with "'ascii' codec can't encode character" and no
+    # variable named, after `semcache config` had called it fine; one with a control character inside started a proxy
+    # whose every call was a 502. An admin token outside ASCII matched only clients that send Latin-1, not curl.
+    for name in ("SEMCACHE_UPSTREAM_API_KEY", "SEMCACHE_FALLBACK_API_KEY", "SEMCACHE_EMBED_API_KEY",
+                 "SEMCACHE_ADMIN_TOKEN"):
+        env = {"SEMCACHE_FALLBACK_URL": "http://small:8000"}
+        for value in ("cl" + "\u00e9", "one" + "\n" + "two", "a" + "\x07" + "b", "\u201c" + "quoted" + "\u201d"):
+            code, out = run({**env, name: value})
+            assert (code, out) == (1, f"error: {name} must be printable ASCII: it is sent in a header\n")
+        assert run({**env, name: "sk-" + "Az09._~+/="})[0] == 0
+    assert run({"SEMCACHE_REDIS_PASSWORD": "mot-de-passe-cl" + "\u00e9"})[0] == 0      # not a header
+
+
+def test_config_hides_a_redis_password_given_as_a_url_option():
+    # redis-py takes the password from the query too; for a unix socket that is the form its documentation shows.
+    from semcache.config import Settings
+    secret = "hunter2" + "-secret"
+    for url, shown in ((f"unix:///run/redis.sock?db=0&password={secret}", "unix:///run/redis.sock?db=0&password=(set)"),
+                       (f"rediss://redis:6379/0?password={secret}&ssl_password={secret}&protocol=3",
+                        "rediss://redis:6379/0?password=(set)&ssl_password=(set)&protocol=3"),
+                       (f"redis://bob:{secret}@redis?password={secret}", "redis://bob:(set)@redis?password=(set)")):
+        env = {"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}
+        code, out = run(env)
+        assert code == 0 and json.loads(out)["redis_url"] == shown
+        assert secret not in repr(Settings.from_env(env))
+
+
+def test_a_url_with_a_user_and_an_api_key_for_the_same_server_stop_start_up():
+    # A request has one Authorization header, and httpx fills it from the URL's user and password: the bearer key was
+    # never sent, without a word.
+    secret = "hunter2" + "-secret"
+    for url, key in (("SEMCACHE_UPSTREAM_URL", "SEMCACHE_UPSTREAM_API_KEY"),
+                     ("SEMCACHE_FALLBACK_URL", "SEMCACHE_FALLBACK_API_KEY"),
+                     ("SEMCACHE_EMBED_URL", "SEMCACHE_EMBED_API_KEY")):
+        for user in (f"bob:{secret}@", "bob@"):
+            code, out = run({url: f"http://{user}gateway:8000", key: "sk-" + "1"})
+            assert code == 1 and out.startswith(f"error: {key} would not be sent: {url} names a user"), out
+            assert secret not in out
+            assert run({url: f"http://{user}gateway:8000"})[0] == 0

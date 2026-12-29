@@ -6,8 +6,25 @@ On upgrade: a stored answer to a request that wrote a whole number with a point 
 again, so that request goes to the model once more. A model, fallback or embedding URL with a query (`?api-version=1`)
 is refused at start-up.
 
+Also refused at start-up: a key, admin token or client key that is not printable ASCII; a model, fallback or
+embedding URL no client can call (`http://10.0.0.300`, port 0, a space in the host); and an API key for a server whose
+URL names a user. With `SEMCACHE_FALLBACK_MODEL` set, answers from the fallback are not stored. Stored answers of a
+tenant whose header name is not ASCII are not found again. semcache no longer limits its connections to the model.
+
 ### Fixed
 
+- **An answer from a fallback that runs another model is not stored.** After an outage it was served as the main
+  model's for up to the TTL. Counted as `semcache_not_stored_total{reason="fallback-model"}`.
+- **A model that answers 200 and then hangs opens the circuit breaker.** The status alone counted as a success, so
+  every streamed request waited for the whole timeout.
+- **A hundred open streams no longer make a healthy model look down.** The next request waited for a free connection
+  until the timeout, was a 502, and counted against the model.
+- **Cookies from the model's gateway are not kept.** One set in answer to a caller went out with everyone's requests.
+- **A streamed answer is stored even when the client hangs up at `[DONE]`**; the hang-up cancelled the write.
+- **Two tenants could share one cache** when their names were not ASCII: `Voilà` and `VoilÅ` were read as one. And
+  `DELETE /admin/cache?partition=Zürich` removed nothing and answered 200.
+- **`semcache config` showed a Redis password given as `?password=`.**
+- **An API key next to a URL with a user was never sent**, and nothing said so.
 - **`temperature` 0.0 and 0 are one scope**, as are `top_p` 1.0 and 1: Python clients send the first and JavaScript
   clients the second, and the two never shared an answer.
 - **A password in a model or embedding URL was logged with every call.** httpx logs each request at INFO with its URL,

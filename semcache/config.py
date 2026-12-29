@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field, fields
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx
+
 from .guard import parse as parse_guard
 
 
@@ -107,6 +109,9 @@ class Settings:
         if clash:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(clash))}: semcache "
                              "writes it for the request it sends")
+        for name in ("upstream_api_key", "fallback_api_key", "embed_api_key", "admin_token"):
+            if not sendable(getattr(self, name)):
+                raise ValueError(f"SEMCACHE_{name.upper()} must be printable ASCII: it is sent in a header")
         for name in ("fallback_model", "fallback_api_key"):
             if getattr(self, name) and not self.fallback_url:
                 # set for a fallback that does not exist: likely SEMCACHE_FALLBACK_URL was left out or misspelt,
@@ -122,8 +127,19 @@ class Settings:
                 # an OpenAI SDK's base URL; semcache adds /v1/... itself, and every call would go to /v1/v1/...
                 raise ValueError(f"SEMCACHE_{name.upper()} must not end in /v1: semcache adds /v1/chat/completions "
                                  f"and /v1/embeddings itself, got {hide_password(url)!r}")
+            key = name.replace("_url", "_api_key")
+            if getattr(self, key) and "@" in urlsplit(url).netloc:
+                # both are an Authorization header, and httpx sends the URL's (Basic) over the one it is given
+                raise ValueError(f"SEMCACHE_{key.upper()} would not be sent: SEMCACHE_{name.upper()} names a user, "
+                                 "which is sent in its place; set one of the two")
         if self.store == "redis":
             _check_url("redis_url", self.redis_url, ("redis", "rediss", "unix"))
+
+
+def sendable(key: str) -> bool:
+    """Whether every client sends this key as the same bytes in a header. Outside ASCII some send UTF-8, some Latin-1
+    and most refuse, and a control character cannot be sent at all."""
+    return key.isascii() and key.isprintable()
 
 
 def _check_url(name: str, url: str, schemes: tuple[str, ...]):
@@ -137,9 +153,20 @@ def _check_url(name: str, url: str, schemes: tuple[str, ...]):
         return   # a socket's path, no host
     try:
         parts = urlsplit(url)
-        host, _ = parts.hostname, parts.port   # .port raises for one that is not a number, or is out of range
+        host, port = parts.hostname, parts.port   # .port raises for one that is not a number, or is out of range
     except ValueError as e:
         raise ValueError(f"{var} must be a URL with a valid host and port: {str(e).split(' as ')[0]}") from None
+    if url.startswith("http"):
+        # What httpx makes of it: an address like 10.0.0.300 or a control character is an error of its own, not a
+        # ValueError, so it was a traceback at start-up; a space in the host became part of a name no DNS has.
+        try:
+            _ = httpx.URL(url).host   # .host decodes an xn-- name, and refuses one that is none
+        except (httpx.InvalidURL, ValueError) as e:
+            raise ValueError(f"{var} must be a URL with a valid host and port: {e}") from None
+        if re.search(r"\s", host or ""):
+            raise ValueError(f"{var} must be a URL with a valid host and port: there is a space in the host")
+        if port == 0:
+            raise ValueError(f"{var} must be a URL with a valid host and port: port 0 cannot be called")
     if not host and url.startswith("http"):   # redis:///0 is localhost to redis-py
         raise ValueError(f"{var} must name a host, got {hide_password(url)!r}")
     if "?" in url and url.startswith("http"):
@@ -168,8 +195,12 @@ def unknown_variables(env=None) -> list[str]:
 
 def hide_password(value):
     """A URL with its password, if it has one, shown as (set): redis-py reads the password from
-    redis://user:PASSWORD@host, and that is how many write it. Anything else is returned as it is."""
-    if not isinstance(value, str) or "@" not in value or "://" not in value:
+    redis://user:PASSWORD@host, and that is how many write it, or from ?password=PASSWORD, the way to give one with
+    a unix:// socket. Anything else is returned as it is."""
+    if not isinstance(value, str) or "://" not in value:
+        return value
+    value = re.sub(r"([?&](?:ssl_)?password=)[^&#]+", r"\1(set)", value)
+    if "@" not in value:
         return value
     parts = urlsplit(value)
     if parts.password is None:

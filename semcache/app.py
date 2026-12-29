@@ -6,12 +6,14 @@ Order of checks for one request:
   3. embed the question, closest stored question in the same scope
      with cosine similarity >= threshold                                  -> stored answer
   4. miss: one call to the model per identical in-flight request (single-flight), through the circuit breakers
-     and the fallback; a complete answer (finish_reason "stop") is stored
+     and the fallback; a complete answer (finish_reason "stop") from the model the request names is stored
 If the embedding server or the store fails, the request is answered by the model as if the cache were not there
 (fail open): a cache outage costs hit rate, never availability.
 """
+import asyncio
 import time
 from contextlib import asynccontextmanager
+from http.cookiejar import DefaultCookiePolicy
 
 import httpx
 from fastapi import FastAPI, Request
@@ -37,6 +39,8 @@ def storable(reply: Reply) -> str | None:
     """Why this answer must not be cached, or None when it may be."""
     if reply.status != 200:
         return "status"
+    if reply.renamed:   # it would be served as the answer of the model the request names, long after the outage
+        return "fallback-model"
     try:
         doc = reply.json()
     except (ValueError, RecursionError):
@@ -72,8 +76,8 @@ def completion_tokens(doc: dict) -> int:
 class ModelStream(StreamingResponse):
     """A model's stream on its way to the client, closed however the response ends. A client that hangs up while a
     piece is being sent cancels the response with its body generator suspended (or not started), so the generator's
-    own clean-up does not run. With the access log on, each such client kept one of the pool's 100 connections, and
-    the model went on writing to it."""
+    own clean-up does not run. With the access log on, each such client kept a connection to the model, and the
+    model went on writing to it."""
 
     def __init__(self, st: Stream, content, headers: dict):
         super().__init__(content, media_type=st.content_type, headers=headers)
@@ -92,7 +96,15 @@ def bearer(key: str) -> dict:
 
 def build_upstream(s: Settings, metrics: Metrics) -> Upstream:
     def client(url, key):
-        return httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key))
+        # No limit on connections: each answers a client that is connected here already, and it is the model server
+        # that knows how many requests it can take. With httpx's 100, a request past them waited in semcache until
+        # the timeout, was a 502, and counted against a healthy model.
+        c = httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key),
+                              limits=httpx.Limits(max_connections=None, max_keepalive_connections=100))
+        # Nor does it keep cookies: one set in answer to a caller would go out with every other caller's requests, and
+        # a load balancer's sticky-session cookie would send them all to one replica.
+        c.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return c
 
     targets = [Target("primary", client(s.upstream_url, s.upstream_api_key),
                       CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds))]
@@ -134,6 +146,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     if upstream.on_result is None:
         upstream.on_result = lambda name, outcome: m.upstream.labels(name, outcome).inc()
     flight = SingleFlight()
+    storing: set[asyncio.Task] = set()   # streamed answers being written; asyncio itself keeps only weak references
     if not isinstance(store, MemoryStore):
         # Only the memory store can count its answers cheaply; for a shared store the gauge would read 0 on every
         # pod (and "Answers held: 0" on the dashboard). /admin/stats counts a shared store's answers.
@@ -198,28 +211,36 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         return answer(reply, "bypass", {"x-semcache-bypass": reason})
 
     def streamed(st: Stream, result: str, extra: dict | None = None, tee=None, drop_usage=False) -> Response:
-        """Pass a model's stream on as it arrives. tee, if given, sees every piece and is told at the end whether
-        the stream finished (it is given the exception otherwise). drop_usage hides the usage event semcache asked
-        for on the client's behalf."""
+        """Pass a model's stream on as it arrives. tee, if given, sees every piece and is told whether the stream
+        finished (it is given the exception otherwise): as soon as [DONE] is read, in a task of its own, since a
+        client may hang up the moment it has read [DONE] itself, and that cancels this response. drop_usage hides
+        the usage event semcache asked for on the client's behalf."""
         hide = DropUsage() if drop_usage else None
         m.streams.labels(st.upstream).inc()
 
         async def body():
+            closing = None
             try:
                 async for data in st.chunks():
-                    if tee is not None:
+                    if tee is not None and closing is None:
                         tee.feed(data)
+                        if tee.done:
+                            closing = asyncio.ensure_future(tee.close(None))
+                            storing.add(closing)
+                            closing.add_done_callback(storing.discard)
                     if hide is not None:
                         data = hide.feed(data)
                     if data:
                         yield data
             except Exception as e:
-                if tee is not None:
+                if tee is not None and closing is None:
                     await tee.close(e)
                 raise
             if hide is not None and (rest := hide.flush()):
                 yield rest
-            if tee is not None:
+            if closing is not None:
+                await asyncio.shield(closing)
+            elif tee is not None:
                 await tee.close(None)
 
         headers = {"x-semcache": result, "x-semcache-upstream": st.upstream, "cache-control": "no-cache",
@@ -264,6 +285,10 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         def feed(self, data: bytes):
             self.a.feed(data)
 
+        @property
+        def done(self) -> bool:
+            return self.a.done
+
         async def close(self, error):
             if error is not None:
                 m.not_stored.labels("stream-broken").inc()
@@ -295,6 +320,9 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         if isinstance(reply, Reply):
             m.not_stored.labels("status").inc()
             return answer(reply, "miss")
+        if reply.renamed:   # another model's answer: see storable()
+            m.not_stored.labels("fallback-model").inc()
+            return streamed(reply, "miss", drop_usage=add_usage)
         return streamed(reply, "miss", tee=StoreWhenComplete(key, vec), drop_usage=add_usage)
 
     @app.post("/v1/chat/completions")

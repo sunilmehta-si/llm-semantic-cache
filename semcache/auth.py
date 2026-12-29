@@ -14,6 +14,8 @@ import logging
 import time
 from pathlib import Path
 
+from .config import sendable
+
 log = logging.getLogger("semcache")
 
 
@@ -35,6 +37,9 @@ def parse_keys(text: str, source: str = "keys file") -> dict[bytes, str]:
         name, key = name.strip(), key.strip()
         if not sep or not name or not key:
             raise KeyFileError(f"{source} line {n}: expected name:key")
+        if not sendable(key):
+            raise KeyFileError(f"{source} line {n}: the key for {name!r} must be printable ASCII: it is sent in a "
+                               "header")
         d = _digest(key)
         if d in keys:
             raise KeyFileError(f"{source} line {n}: the key for {name!r} is already used by {keys[d]!r}")

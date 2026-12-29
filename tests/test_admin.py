@@ -436,3 +436,28 @@ async def test_an_imported_answer_goes_by_its_age_not_by_when_it_arrived():
     for _ in range(500):                                    # replacing an answer does not pile up its old ages
         await load("new", 0)
     assert await held() == ["newer", "new"] and len(h.store.ages) < 100
+
+
+async def test_a_tenant_whose_name_is_not_ascii_is_found_by_its_name():
+    # The server hands a header over as Latin-1, so a tenant a gateway named "Zürich" in UTF-8 was kept as "ZÃ¼rich":
+    # removing its answers by name removed none, and said so with a 200.
+    h = Harness(partition="header:X-Tenant", admin_token="tok")
+    admin = {"authorization": "Bearer tok"}
+    ask = {"model": "m", "temperature": 0, "messages": [{"role": "system", "content": "You are a support bot."},
+                                                        {"role": "user", "content": "q"}]}
+    for tenant in ("Z\u00fcrich", "\u6771\u4eac", "acme"):
+        await h.ask("q", headers={"x-tenant": tenant.encode()})
+        r = await h.http.post("/admin/lookup", params={"partition": tenant}, json=ask, headers=admin)
+        assert r.json()["result"] == "exact", tenant
+        r = await h.http.delete("/admin/cache", params={"partition": tenant}, headers=admin)
+        assert r.json() == {"removed": 1}, tenant
+    await h.ask("q", headers={"x-tenant": "Z\u00fcrich".encode("latin-1")})     # sent as Latin-1, read as before
+    assert [e.partition for e in h.store.entries.values()] == ["Z\u00fcrich"]
+
+
+async def test_two_tenants_whose_names_end_in_an_accented_letter_do_not_share_answers():
+    # In UTF-8 "à" ends in the byte A0 and "Å" in 85. Read as Latin-1 both are spaces, and were stripped: "Voilà" and
+    # "VoilÅ" were one tenant.
+    h = Harness(partition="header:X-Tenant")
+    await h.ask("q", headers={"x-tenant": "Voil\u00e0".encode()})
+    assert (await h.ask("q", headers={"x-tenant": "Voil\u00c5".encode()})).headers["x-semcache"] == "miss"

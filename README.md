@@ -56,8 +56,8 @@ server is left to refuse it.
 - **Miss.** The model's stream is passed on as it is written (the first token is not held back for the rest)
   and read on the way through; when it ends with `[DONE]` and `finish_reason: stop`, the answer is stored. A
   stream that breaks, ends early or is cut off by `max_tokens` is not stored.
-- **Before the first byte** a streamed request gets the breakers and the fallback like any other; after it
-  there is nothing to fall back to, and a broken stream is cut off for the client too
+- **Until the model server answers 200** a streamed request gets the breakers and the fallback like any other;
+  after it there is nothing to fall back to, and a broken stream is cut off for the client too
   (`semcache_upstream_requests_total{outcome="stream-broken"}`).
 - **Usage.** semcache asks the model for usage on a streamed miss, so the stored answer records the tokens it
   saves, and removes that event from the stream of a client that did not ask for it
@@ -104,12 +104,14 @@ gateway that sets the header from its own authentication and overwrites what the
   does not cancel the answer the others are waiting for. A failure is shared the same way, and the next request
   tries again.
 - **Circuit breaker per upstream.** After `SEMCACHE_BREAKER_FAILURES` consecutive failures (connection errors,
-  429, 5xx) the upstream is skipped for `SEMCACHE_BREAKER_RESET_SECONDS`, then one trial request decides whether
-  it is back; a trial whose client hung up before the answer is given up after another reset period. A 400 is the
-  request's fault and is returned as is, not retried.
+  timeouts, 429, 5xx, a stream that breaks or times out before its first piece) the upstream is skipped
+  for `SEMCACHE_BREAKER_RESET_SECONDS`, then one trial request decides whether it is back;
+  a trial whose client hung up before the answer is given up after another reset period. A 400 is the request's
+  fault and is returned as is, not retried.
 - **Fallback.** With `SEMCACHE_FALLBACK_URL` set, a failed or skipped primary is followed by the fallback, with
-  the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. With every breaker open the answer is `503` with
-  `Retry-After`.
+  the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. An answer from another model than the request names is
+  passed on but not stored: it would be served as the request's model's own after the outage. With every breaker
+  open the answer is `503` with `Retry-After`.
 - **Fail open.** If the embedding server is down, requests go to the model as if the cache were not there
   (`x-semcache-bypass: embed-error`). The same holds for the store: with Redis unreachable a request is answered
   by the model (`x-semcache-bypass: store-error`, `semcache_store_errors_total{op}`), and an answer that cannot
@@ -150,7 +152,8 @@ A server that wants a key gets one from `SEMCACHE_UPSTREAM_API_KEY`, `SEMCACHE_F
 `SEMCACHE_EMBED_API_KEY`, sent as `Authorization: Bearer`; the keys are kept out of the settings' printed form.
 The client's own `Authorization` and cookies never reach the model; its `x-request-id`, `traceparent` and
 `tracestate` do (`SEMCACHE_FORWARD_HEADERS`), so a trace continues through the model server. Listing a
-credential header there stops start-up.
+credential header there stops start-up. So does a key for a server whose URL names a user (`http://user:password@...`):
+only one of the two can be sent.
 
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
 see [Configuration](#configuration). `/healthz`, `/readyz` (checks the store) and `/metrics`.
@@ -255,7 +258,7 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_bypass_total{reason}` | why requests skipped the cache |
 | `semcache_guard_refused_total{check}` | semantic hits the guard refused, by the check that refused them |
 | `semcache_best_similarity` | similarity of the closest stored question, hit or not: where to put the threshold |
-| `semcache_stored_total`, `semcache_not_stored_total{reason}` | answers written, and answers kept out and why (`status`, `bad-json`, `finish-reason`, `tool-calls`, `stream-broken`, `incomplete-stream`, `store-error`) |
+| `semcache_stored_total`, `semcache_not_stored_total{reason}` | answers written, and answers kept out and why (`status`, `fallback-model`, `bad-json`, `finish-reason`, `tool-calls`, `stream-broken`, `incomplete-stream`, `store-error`) |
 | `semcache_entries` | answers held (memory store; for Redis see `/admin/stats`) |
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |

@@ -334,3 +334,106 @@ async def test_a_stream_semcache_cannot_read_still_reaches_the_client_whole(odd,
     assert r.content == raw
     assert h.metric("semcache_not_stored_total", reason="incomplete-stream") == 1
     assert await h.store.size() == 0
+
+
+async def test_a_client_that_leaves_at_done_does_not_cost_the_answer_its_place_in_the_cache():
+    """A client may close the connection once it has read [DONE]. The answer was stored after that, so the hang-up
+    cancelled the write to the store halfway, and the streamed miss was a miss again the next time."""
+    h = Harness()
+    put, left = h.store.put, asyncio.Event()
+
+    async def slow_put(*args, **kwargs):
+        await asyncio.sleep(0.02)          # a Redis on the network
+        await put(*args, **kwargs)
+
+    h.store.put = slow_put
+    raw = json.dumps({"model": "m", "temperature": 0, "stream": True,
+                      "messages": [{"role": "user", "content": Q}]}).encode()
+    first = [{"type": "http.request", "body": raw, "more_body": False}]
+
+    async def receive():
+        if first:
+            return first.pop()
+        await left.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        if b"[DONE]" in msg.get("body", b""):
+            left.set()
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+             "query_string": b"", "root_path": "", "headers": [], "server": ("semcache", 80), "client": ("test", 1)}
+    await h.app(scope, receive, send)
+    await asyncio.sleep(0.05)
+    assert await h.store.size() == 1
+    assert h.metric("semcache_stored_total") == 1
+
+
+async def test_a_model_that_answers_200_and_then_hangs_opens_the_breaker():
+    """vLLM sends a stream's 200 before its engine has written a token. Counted as a success there and then, an engine
+    that hung never opened the breaker: every streamed request waited out SEMCACHE_UPSTREAM_TIMEOUT."""
+    async def hangs():
+        raise httpx.ReadTimeout("no data")
+        yield b""
+
+    def primary(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=hangs())
+
+    h = Harness(fallback=True)
+    breaker = CircuitBreaker(3, 30, h.clock)
+    app = create_app(h.settings, embedder=h.embedder, store=h.store, metrics=h.metrics, upstream=Upstream([
+        Target("primary", httpx.AsyncClient(transport=httpx.MockTransport(primary), base_url="http://p"), breaker),
+        Target("fallback", h.fallback.client(), CircuitBreaker(3, 30, h.clock))]))
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://semcache")
+    for _ in range(3):
+        assert breaker.state == "closed"
+        with pytest.raises(Exception, match="no data"):
+            await h.ask(Q, stream=True)
+    assert breaker.state == "open"
+    r = await h.ask(Q, stream=True)
+    assert r.headers["x-semcache-upstream"] == "fallback" and content(r) == "It is 30 days."
+    h.clock.t += 30                       # the trial hangs too: open for another reset period, not closed by the 200
+    with pytest.raises(Exception, match="no data"):
+        await h.ask("Where is my order?", stream=True)
+    assert breaker.state == "open"
+
+
+async def test_a_stream_that_breaks_after_it_began_does_not_open_the_breaker():
+    h = Harness()
+    h.primary.break_after = 2
+    for i in range(4):
+        with pytest.raises(httpx.ReadError):
+            await h.ask(f"question {i}", stream=True)
+    h.primary.break_after = None
+    assert (await h.ask(Q, stream=True)).status_code == 200
+
+
+async def test_a_hundred_slow_readers_do_not_make_a_healthy_model_look_down():
+    """httpx opens at most 100 connections unless it is told otherwise. With 100 streams going out to slow readers the
+    next request waited for a free one until the timeout, got a 502, and the wait counted against the model."""
+    from semcache.app import build_upstream
+    from semcache.config import Settings
+    from semcache.metrics import Metrics
+
+    async def model(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+        await writer.drain()
+
+    server = await asyncio.start_server(model, "127.0.0.1", 0, backlog=200)
+    port = server.sockets[0].getsockname()[1]
+    up = build_upstream(Settings(upstream_url=f"http://127.0.0.1:{port}", upstream_timeout=0.5, breaker_failures=1),
+                        Metrics())
+    body = {"model": "m", "stream": True, "messages": [{"role": "user", "content": Q}]}
+    held = [await up.stream(body) for _ in range(100)]
+    try:
+        reply = await up.stream(body)
+        assert isinstance(reply, Stream), reply.body
+        assert up.targets[0].breaker.state == "closed"
+        held.append(reply)
+    finally:
+        for st in held:
+            await st.response.aclose()
+        await up.aclose()
+        server.close()
