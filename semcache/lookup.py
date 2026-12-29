@@ -42,8 +42,18 @@ def partition_of(s, headers, caller: str | None) -> str | None:
     if s.partition == "caller":
         return caller or ""
     if s.partition.startswith("header:"):
-        return headers.get(s.partition[len("header:"):].strip().lower(), "").strip() or None
+        return _utf8(headers.get(s.partition[len("header:"):].strip().lower(), "")).strip() or None
     return ""
+
+
+def _utf8(value: str) -> str:
+    """A header's text as it was sent. The server reads the bytes as Latin-1, so a UTF-8 name arrives garbled, and is
+    not found under the name an operator gives /admin/cache?partition=. Text that is not UTF-8 read as Latin-1 is
+    returned as it is."""
+    try:
+        return value.encode("latin-1").decode()
+    except UnicodeError:
+        return value
 
 
 class NoMetrics:
