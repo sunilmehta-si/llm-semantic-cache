@@ -32,6 +32,9 @@ def test_only_digests_of_the_keys_are_held(tmp_path):
     ("shop-a:\n", "line 1: expected name:key"),
     ("a:sk-1\nb:sk-1\n", "line 2: the key for 'b' is already used by 'a'"),
     ("# nothing\n", "holds no keys"),
+    # curl sends UTF-8 and the server reads Latin-1: the file was fine, and the client got 401 for the right key
+    ("a:sk-1\nb:cl" + "\u00e9" + "\n", "line 2: the key for 'b' must be printable ASCII"),
+    ("a:sk" + "\u200b" + "-1\n", "line 1: the key for 'a' must be printable ASCII"),    # pasted from a web page
 ])
 def test_a_bad_key_file_stops_start_up(text, message):
     with pytest.raises(KeyFileError, match=message):
