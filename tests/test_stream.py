@@ -334,3 +334,37 @@ async def test_a_stream_semcache_cannot_read_still_reaches_the_client_whole(odd,
     assert r.content == raw
     assert h.metric("semcache_not_stored_total", reason="incomplete-stream") == 1
     assert await h.store.size() == 0
+
+
+async def test_a_client_that_leaves_at_done_does_not_cost_the_answer_its_place_in_the_cache():
+    """A client may close the connection once it has read [DONE]. The answer was stored after that, so the hang-up
+    cancelled the write to the store halfway, and the streamed miss was a miss again the next time."""
+    h = Harness()
+    put, left = h.store.put, asyncio.Event()
+
+    async def slow_put(*args, **kwargs):
+        await asyncio.sleep(0.02)          # a Redis on the network
+        await put(*args, **kwargs)
+
+    h.store.put = slow_put
+    raw = json.dumps({"model": "m", "temperature": 0, "stream": True,
+                      "messages": [{"role": "user", "content": Q}]}).encode()
+    first = [{"type": "http.request", "body": raw, "more_body": False}]
+
+    async def receive():
+        if first:
+            return first.pop()
+        await left.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        if b"[DONE]" in msg.get("body", b""):
+            left.set()
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+             "query_string": b"", "root_path": "", "headers": [], "server": ("semcache", 80), "client": ("test", 1)}
+    await h.app(scope, receive, send)
+    await asyncio.sleep(0.05)
+    assert await h.store.size() == 1
+    assert h.metric("semcache_stored_total") == 1

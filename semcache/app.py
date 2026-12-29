@@ -10,6 +10,7 @@ Order of checks for one request:
 If the embedding server or the store fails, the request is answered by the model as if the cache were not there
 (fail open): a cache outage costs hit rate, never availability.
 """
+import asyncio
 import time
 from contextlib import asynccontextmanager
 
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
     if upstream.on_result is None:
         upstream.on_result = lambda name, outcome: m.upstream.labels(name, outcome).inc()
     flight = SingleFlight()
+    storing: set[asyncio.Task] = set()   # streamed answers being written; asyncio itself keeps only weak references
     if not isinstance(store, MemoryStore):
         # Only the memory store can count its answers cheaply; for a shared store the gauge would read 0 on every
         # pod (and "Answers held: 0" on the dashboard). /admin/stats counts a shared store's answers.
@@ -198,28 +200,36 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         return answer(reply, "bypass", {"x-semcache-bypass": reason})
 
     def streamed(st: Stream, result: str, extra: dict | None = None, tee=None, drop_usage=False) -> Response:
-        """Pass a model's stream on as it arrives. tee, if given, sees every piece and is told at the end whether
-        the stream finished (it is given the exception otherwise). drop_usage hides the usage event semcache asked
-        for on the client's behalf."""
+        """Pass a model's stream on as it arrives. tee, if given, sees every piece and is told whether the stream
+        finished (it is given the exception otherwise): as soon as [DONE] is read, in a task of its own, since a
+        client may hang up the moment it has read [DONE] itself, and that cancels this response. drop_usage hides
+        the usage event semcache asked for on the client's behalf."""
         hide = DropUsage() if drop_usage else None
         m.streams.labels(st.upstream).inc()
 
         async def body():
+            closing = None
             try:
                 async for data in st.chunks():
-                    if tee is not None:
+                    if tee is not None and closing is None:
                         tee.feed(data)
+                        if tee.done:
+                            closing = asyncio.ensure_future(tee.close(None))
+                            storing.add(closing)
+                            closing.add_done_callback(storing.discard)
                     if hide is not None:
                         data = hide.feed(data)
                     if data:
                         yield data
             except Exception as e:
-                if tee is not None:
+                if tee is not None and closing is None:
                     await tee.close(e)
                 raise
             if hide is not None and (rest := hide.flush()):
                 yield rest
-            if tee is not None:
+            if closing is not None:
+                await asyncio.shield(closing)
+            elif tee is not None:
                 await tee.close(None)
 
         headers = {"x-semcache": result, "x-semcache-upstream": st.upstream, "cache-control": "no-cache",
@@ -263,6 +273,10 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
         def feed(self, data: bytes):
             self.a.feed(data)
+
+        @property
+        def done(self) -> bool:
+            return self.a.done
 
         async def close(self, error):
             if error is not None:
