@@ -13,6 +13,7 @@ If the embedding server or the store fails, the request is answered by the model
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from http.cookiejar import DefaultCookiePolicy
 
 import httpx
 from fastapi import FastAPI, Request
@@ -98,8 +99,12 @@ def build_upstream(s: Settings, metrics: Metrics) -> Upstream:
         # No limit on connections: each answers a client that is connected here already, and it is the model server
         # that knows how many requests it can take. With httpx's 100, a request past them waited in semcache until
         # the timeout, was a 502, and counted against a healthy model.
-        return httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key),
-                                 limits=httpx.Limits(max_connections=None, max_keepalive_connections=100))
+        c = httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key),
+                              limits=httpx.Limits(max_connections=None, max_keepalive_connections=100))
+        # Nor does it keep cookies: one set in answer to a caller would go out with every other caller's requests, and
+        # a load balancer's sticky-session cookie would send them all to one replica.
+        c.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return c
 
     targets = [Target("primary", client(s.upstream_url, s.upstream_api_key),
                       CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds))]

@@ -481,3 +481,23 @@ def test_a_late_failure_does_not_keep_an_open_breaker_open_longer():
     assert b.state == "open" and not b.allow()   # the trial failed: another 30 s
     clock.t += 30
     assert b.allow()
+
+
+async def test_a_cookie_the_gateway_sets_is_not_sent_with_the_next_callers_request():
+    # A load balancer in front of the model sets one to keep a client on one replica. semcache is every client at
+    # once: with the cookie kept, all of its requests went to the replica that answered the first.
+    import httpx
+
+    from semcache.app import build_upstream
+    from semcache.metrics import Metrics
+    seen = []
+
+    def gateway(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(200, headers={"set-cookie": "route=replica-1; Path=/"}, json={"choices": []})
+
+    up = build_upstream(Settings(upstream_url="http://gateway.example"), Metrics())
+    up.targets[0].client._transport = httpx.MockTransport(gateway)
+    for _ in range(2):
+        await up.chat({"model": "m", "messages": []})
+    assert seen == [None, None]
