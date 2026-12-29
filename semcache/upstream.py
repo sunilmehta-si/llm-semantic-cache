@@ -39,18 +39,26 @@ class Stream:
     upstream: str
     response: httpx.Response
     content_type: str
-    on_error: object = None
+    on_start: object = None  # called once, when the model has begun to write (or ended without a word)
+    on_error: object = None  # called when the stream breaks, with whether it had begun
     renamed: str = ""       # as Reply.renamed
 
     async def chunks(self):
         """The stream as the model wrote it, decoded: a gateway in front of the model may gzip it (httpx asks for
         gzip), and the client is sent no Content-Encoding header, so raw bytes would reach it compressed."""
+        begun = False
         try:
             async for data in self.response.aiter_bytes():
+                if not begun:
+                    begun = True
+                    if self.on_start is not None:
+                        self.on_start()
                 yield data
+            if not begun and self.on_start is not None:
+                self.on_start()
         except httpx.HTTPError:
             if self.on_error is not None:
-                self.on_error()
+                self.on_error(begun)
             raise
         finally:
             await self.response.aclose()
@@ -108,7 +116,9 @@ class Upstream:
     async def stream(self, body: dict, headers: dict | None = None) -> "Stream | Reply":
         """Like chat(), for a streaming request: the fallback and the breakers act on the status, before the first
         byte of the answer, and the answer is then passed on as the model writes it. Once streaming has started
-        there is nothing to fall back to; a stream that breaks is cut off for the client too."""
+        there is nothing to fall back to; a stream that breaks is cut off for the client too. A 200 is not yet a
+        success for the breaker: servers send it before the engine has written anything, so the first piece is, and
+        a stream that breaks or times out before it is a failure."""
         last: Reply | None = None
         for t in self.targets:
             if not t.breaker.allow():
@@ -148,10 +158,14 @@ class Upstream:
                 t.breaker.success()
                 self._report(t.name, str(r.status_code))
                 return reply
-            t.breaker.success()
             self._report(t.name, "ok")
-            return Stream(t.name, r, ctype, on_error=lambda name=t.name: self._report(name, "stream-broken"),
-                          renamed=t.renamed(body))
+
+            def broke(begun: bool, t=t):
+                if not begun:
+                    t.breaker.failure()
+                self._report(t.name, "stream-broken")
+
+            return Stream(t.name, r, ctype, on_start=t.breaker.success, on_error=broke, renamed=t.renamed(body))
         if last is None:
             raise NoUpstream("every upstream's circuit breaker is open")
         return last

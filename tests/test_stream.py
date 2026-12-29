@@ -368,3 +368,42 @@ async def test_a_client_that_leaves_at_done_does_not_cost_the_answer_its_place_i
     await asyncio.sleep(0.05)
     assert await h.store.size() == 1
     assert h.metric("semcache_stored_total") == 1
+
+
+async def test_a_model_that_answers_200_and_then_hangs_opens_the_breaker():
+    """vLLM sends a stream's 200 before its engine has written a token. Counted as a success there and then, an engine
+    that hung never opened the breaker: every streamed request waited out SEMCACHE_UPSTREAM_TIMEOUT."""
+    async def hangs():
+        raise httpx.ReadTimeout("no data")
+        yield b""
+
+    def primary(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=hangs())
+
+    h = Harness(fallback=True)
+    breaker = CircuitBreaker(3, 30, h.clock)
+    app = create_app(h.settings, embedder=h.embedder, store=h.store, metrics=h.metrics, upstream=Upstream([
+        Target("primary", httpx.AsyncClient(transport=httpx.MockTransport(primary), base_url="http://p"), breaker),
+        Target("fallback", h.fallback.client(), CircuitBreaker(3, 30, h.clock))]))
+    h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://semcache")
+    for _ in range(3):
+        assert breaker.state == "closed"
+        with pytest.raises(Exception, match="no data"):
+            await h.ask(Q, stream=True)
+    assert breaker.state == "open"
+    r = await h.ask(Q, stream=True)
+    assert r.headers["x-semcache-upstream"] == "fallback" and content(r) == "It is 30 days."
+    h.clock.t += 30                       # the trial hangs too: open for another reset period, not closed by the 200
+    with pytest.raises(Exception, match="no data"):
+        await h.ask("Where is my order?", stream=True)
+    assert breaker.state == "open"
+
+
+async def test_a_stream_that_breaks_after_it_began_does_not_open_the_breaker():
+    h = Harness()
+    h.primary.break_after = 2
+    for i in range(4):
+        with pytest.raises(httpx.ReadError):
+            await h.ask(f"question {i}", stream=True)
+    h.primary.break_after = None
+    assert (await h.ask(Q, stream=True)).status_code == 200
