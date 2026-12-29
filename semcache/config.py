@@ -127,6 +127,11 @@ class Settings:
                 # an OpenAI SDK's base URL; semcache adds /v1/... itself, and every call would go to /v1/v1/...
                 raise ValueError(f"SEMCACHE_{name.upper()} must not end in /v1: semcache adds /v1/chat/completions "
                                  f"and /v1/embeddings itself, got {hide_password(url)!r}")
+            key = name.replace("_url", "_api_key")
+            if getattr(self, key) and "@" in urlsplit(url).netloc:
+                # both are an Authorization header, and httpx sends the URL's (Basic) over the one it is given
+                raise ValueError(f"SEMCACHE_{key.upper()} would not be sent: SEMCACHE_{name.upper()} names a user, "
+                                 "which is sent in its place; set one of the two")
         if self.store == "redis":
             _check_url("redis_url", self.redis_url, ("redis", "rediss", "unix"))
 

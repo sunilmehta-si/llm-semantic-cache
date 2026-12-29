@@ -104,9 +104,10 @@ gateway that sets the header from its own authentication and overwrites what the
   does not cancel the answer the others are waiting for. A failure is shared the same way, and the next request
   tries again.
 - **Circuit breaker per upstream.** After `SEMCACHE_BREAKER_FAILURES` consecutive failures (connection errors,
-  timeouts, 429, 5xx, a stream that breaks or times out before its first piece) the upstream is skipped for `SEMCACHE_BREAKER_RESET_SECONDS`, then one trial request decides whether
-  it is back; a trial whose client hung up before the answer is given up after another reset period. A 400 is the
-  request's fault and is returned as is, not retried.
+  timeouts, 429, 5xx, a stream that breaks or times out before its first piece) the upstream is skipped
+  for `SEMCACHE_BREAKER_RESET_SECONDS`, then one trial request decides whether it is back;
+  a trial whose client hung up before the answer is given up after another reset period. A 400 is the request's
+  fault and is returned as is, not retried.
 - **Fallback.** With `SEMCACHE_FALLBACK_URL` set, a failed or skipped primary is followed by the fallback, with
   the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. An answer from another model than the request names is
   passed on but not stored: it would be served as the request's model's own after the outage. With every breaker
@@ -151,7 +152,8 @@ A server that wants a key gets one from `SEMCACHE_UPSTREAM_API_KEY`, `SEMCACHE_F
 `SEMCACHE_EMBED_API_KEY`, sent as `Authorization: Bearer`; the keys are kept out of the settings' printed form.
 The client's own `Authorization` and cookies never reach the model; its `x-request-id`, `traceparent` and
 `tracestate` do (`SEMCACHE_FORWARD_HEADERS`), so a trace continues through the model server. Listing a
-credential header there stops start-up.
+credential header there stops start-up. So does a key for a server whose URL names a user (`http://user:password@...`):
+only one of the two can be sent.
 
 Point any OpenAI client at `http://localhost:8080/v1`. Every setting is a `SEMCACHE_*` environment variable;
 see [Configuration](#configuration). `/healthz`, `/readyz` (checks the store) and `/metrics`.

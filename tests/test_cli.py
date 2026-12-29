@@ -284,3 +284,17 @@ def test_config_hides_a_redis_password_given_as_a_url_option():
         code, out = run(env)
         assert code == 0 and json.loads(out)["redis_url"] == shown
         assert secret not in repr(Settings.from_env(env))
+
+
+def test_a_url_with_a_user_and_an_api_key_for_the_same_server_stop_start_up():
+    # A request has one Authorization header, and httpx fills it from the URL's user and password: the bearer key was
+    # never sent, without a word.
+    secret = "hunter2" + "-secret"
+    for url, key in (("SEMCACHE_UPSTREAM_URL", "SEMCACHE_UPSTREAM_API_KEY"),
+                     ("SEMCACHE_FALLBACK_URL", "SEMCACHE_FALLBACK_API_KEY"),
+                     ("SEMCACHE_EMBED_URL", "SEMCACHE_EMBED_API_KEY")):
+        for user in (f"bob:{secret}@", "bob@"):
+            code, out = run({url: f"http://{user}gateway:8000", key: "sk-" + "1"})
+            assert code == 1 and out.startswith(f"error: {key} would not be sent: {url} names a user"), out
+            assert secret not in out
+            assert run({url: f"http://{user}gateway:8000"})[0] == 0
