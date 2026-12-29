@@ -244,3 +244,15 @@ def test_a_password_in_a_model_url_is_not_logged_with_every_call(monkeypatch, ca
     assert 'HTTP Request: POST http://gateway:(set)@model:8000/v1/chat/completions "HTTP/1.1 200 OK"' in caplog.text
     assert 'HTTP Request: POST http://model:8000/v1/embeddings "HTTP/1.1 200 OK"' in caplog.text
     assert secret not in caplog.text
+
+
+def test_a_url_the_http_client_refuses_stops_start_up_by_name():
+    # `semcache config` called these fine; then serve ended in a traceback, or every call it made failed.
+    for name in ("SEMCACHE_UPSTREAM_URL", "SEMCACHE_FALLBACK_URL", "SEMCACHE_EMBED_URL"):
+        for url in ("http://model server:8000", "http://model :8000", "http://mo\ndel:8000", "http://10.0.0.300:8000",
+                    "http://xn--a:8000", "http://model:0", "http://bob:hunter2@10.0.0.300"):
+            code, out = run({name: url})
+            assert code == 1 and out.startswith(f"error: {name} must be a URL with a valid host and port"), (url, out)
+            assert "hunter2" not in out
+        for url in ("http://model_1.example:8000/openai", "http://mödel:8000", "http://[::1]:8000", "http://10.0.0.3"):
+            assert run({name: url})[0] == 0, url

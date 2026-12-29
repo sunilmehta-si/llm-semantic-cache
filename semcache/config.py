@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field, fields
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx
+
 from .guard import parse as parse_guard
 
 
@@ -137,9 +139,20 @@ def _check_url(name: str, url: str, schemes: tuple[str, ...]):
         return   # a socket's path, no host
     try:
         parts = urlsplit(url)
-        host, _ = parts.hostname, parts.port   # .port raises for one that is not a number, or is out of range
+        host, port = parts.hostname, parts.port   # .port raises for one that is not a number, or is out of range
     except ValueError as e:
         raise ValueError(f"{var} must be a URL with a valid host and port: {str(e).split(' as ')[0]}") from None
+    if url.startswith("http"):
+        # What httpx makes of it: an address like 10.0.0.300 or a control character is an error of its own, not a
+        # ValueError, so it was a traceback at start-up; a space in the host became part of a name no DNS has.
+        try:
+            _ = httpx.URL(url).host   # .host decodes an xn-- name, and refuses one that is none
+        except (httpx.InvalidURL, ValueError) as e:
+            raise ValueError(f"{var} must be a URL with a valid host and port: {e}") from None
+        if re.search(r"\s", host or ""):
+            raise ValueError(f"{var} must be a URL with a valid host and port: there is a space in the host")
+        if port == 0:
+            raise ValueError(f"{var} must be a URL with a valid host and port: port 0 cannot be called")
     if not host and url.startswith("http"):   # redis:///0 is localhost to redis-py
         raise ValueError(f"{var} must name a host, got {hide_password(url)!r}")
     if "?" in url and url.startswith("http"):
