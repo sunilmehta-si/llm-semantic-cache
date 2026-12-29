@@ -256,3 +256,17 @@ def test_a_url_the_http_client_refuses_stops_start_up_by_name():
             assert "hunter2" not in out
         for url in ("http://model_1.example:8000/openai", "http://mödel:8000", "http://[::1]:8000", "http://10.0.0.3"):
             assert run({name: url})[0] == 0, url
+
+
+async def test_a_key_that_cannot_be_sent_in_a_header_stops_start_up_by_name():
+    # A model server's key outside ASCII stopped `semcache serve` with "'ascii' codec can't encode character" and no
+    # variable named, after `semcache config` had called it fine; one with a control character inside started a proxy
+    # whose every call was a 502. An admin token outside ASCII matched only clients that send Latin-1, not curl.
+    for name in ("SEMCACHE_UPSTREAM_API_KEY", "SEMCACHE_FALLBACK_API_KEY", "SEMCACHE_EMBED_API_KEY",
+                 "SEMCACHE_ADMIN_TOKEN"):
+        env = {"SEMCACHE_FALLBACK_URL": "http://small:8000"}
+        for value in ("cl" + "\u00e9", "one" + "\n" + "two", "a" + "\x07" + "b", "\u201c" + "quoted" + "\u201d"):
+            code, out = run({**env, name: value})
+            assert (code, out) == (1, f"error: {name} must be printable ASCII: it is sent in a header\n")
+        assert run({**env, name: "sk-" + "Az09._~+/="})[0] == 0
+    assert run({"SEMCACHE_REDIS_PASSWORD": "mot-de-passe-cl" + "\u00e9"})[0] == 0      # not a header

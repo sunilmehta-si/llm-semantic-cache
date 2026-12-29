@@ -109,6 +109,9 @@ class Settings:
         if clash:
             raise ValueError(f"SEMCACHE_FORWARD_HEADERS must not pass on {', '.join(sorted(clash))}: semcache "
                              "writes it for the request it sends")
+        for name in ("upstream_api_key", "fallback_api_key", "embed_api_key", "admin_token"):
+            if not sendable(getattr(self, name)):
+                raise ValueError(f"SEMCACHE_{name.upper()} must be printable ASCII: it is sent in a header")
         for name in ("fallback_model", "fallback_api_key"):
             if getattr(self, name) and not self.fallback_url:
                 # set for a fallback that does not exist: likely SEMCACHE_FALLBACK_URL was left out or misspelt,
@@ -126,6 +129,12 @@ class Settings:
                                  f"and /v1/embeddings itself, got {hide_password(url)!r}")
         if self.store == "redis":
             _check_url("redis_url", self.redis_url, ("redis", "rediss", "unix"))
+
+
+def sendable(key: str) -> bool:
+    """Whether every client sends this key as the same bytes in a header. Outside ASCII some send UTF-8, some Latin-1
+    and most refuse, and a control character cannot be sent at all."""
+    return key.isascii() and key.isprintable()
 
 
 def _check_url(name: str, url: str, schemes: tuple[str, ...]):
