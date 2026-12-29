@@ -23,6 +23,7 @@ class Reply:
     upstream: str   # primary, fallback or none
     seconds: float
     retry_after: str = ""   # the server's own Retry-After, with a 429 or a 503
+    renamed: str = ""       # the model asked instead of the one the request names (SEMCACHE_FALLBACK_MODEL)
 
     def json(self):
         return json.loads(self.body)
@@ -39,6 +40,7 @@ class Stream:
     response: httpx.Response
     content_type: str
     on_error: object = None
+    renamed: str = ""       # as Reply.renamed
 
     async def chunks(self):
         """The stream as the model wrote it, decoded: a gateway in front of the model may gzip it (httpx asks for
@@ -57,6 +59,10 @@ class Stream:
 class Target:
     def __init__(self, name: str, client: httpx.AsyncClient, breaker: CircuitBreaker, model: str = ""):
         self.name, self.client, self.breaker, self.model = name, client, breaker, model
+
+    def renamed(self, body: dict) -> str:
+        """The model this server is asked for when that is not the one the request names, else ""."""
+        return self.model if self.model != body.get("model") else ""
 
 
 class Upstream:
@@ -85,7 +91,7 @@ class Upstream:
                 last = Reply(502, json.dumps(msg).encode(), "application/json", t.name, time.perf_counter() - start)
                 continue
             reply = Reply(r.status_code, r.content, r.headers.get("content-type", "application/json"), t.name,
-                          time.perf_counter() - start, r.headers.get("retry-after", ""))
+                          time.perf_counter() - start, r.headers.get("retry-after", ""), t.renamed(body))
             if failed(r.status_code):
                 t.breaker.failure()
                 self._report(t.name, str(r.status_code))
@@ -144,7 +150,8 @@ class Upstream:
                 return reply
             t.breaker.success()
             self._report(t.name, "ok")
-            return Stream(t.name, r, ctype, on_error=lambda name=t.name: self._report(name, "stream-broken"))
+            return Stream(t.name, r, ctype, on_error=lambda name=t.name: self._report(name, "stream-broken"),
+                          renamed=t.renamed(body))
         if last is None:
             raise NoUpstream("every upstream's circuit breaker is open")
         return last

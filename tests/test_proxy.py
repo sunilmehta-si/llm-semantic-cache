@@ -826,3 +826,27 @@ async def test_a_redirect_from_the_model_server_is_not_counted_as_ok(stream):
     assert r.status_code == 308 and r.headers["x-semcache-upstream"] == "primary"
     assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="308") == 1
     assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="ok") == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_an_answer_from_a_fallback_that_runs_another_model_is_not_stored(stream):
+    # The scope holds the model the request named, so a small model's answer was served as the big model's for an hour
+    # after the outage that made the fallback answer.
+    h = Harness(fallback=True)          # its fallback is sent model "small-model"
+    h.primary.status = 503
+    r = await h.ask("a", stream=stream)
+    assert (r.status_code, r.headers["x-semcache-upstream"]) == (200, "fallback")
+    assert await h.store.size() == 0
+    assert h.metric("semcache_not_stored_total", reason="fallback-model") == 1
+    h.primary.status = 200
+    r = await h.ask("a", stream=stream)
+    assert (r.headers["x-semcache"], r.headers["x-semcache-upstream"]) == ("miss", "primary")
+    assert (await h.ask("a")).headers["x-semcache"] == "exact"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_an_answer_from_a_fallback_that_runs_the_same_model_is_stored(stream):
+    h = Harness(fallback=True)
+    h.primary.status = 503
+    await h.ask("a", stream=stream, model="small-model")
+    assert (await h.ask("a", model="small-model")).headers["x-semcache"] == "exact"

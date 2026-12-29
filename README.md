@@ -108,7 +108,8 @@ gateway that sets the header from its own authentication and overwrites what the
   it is back; a trial whose client hung up before the answer is given up after another reset period. A 400 is the
   request's fault and is returned as is, not retried.
 - **Fallback.** With `SEMCACHE_FALLBACK_URL` set, a failed or skipped primary is followed by the fallback, with
-  the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. With every breaker open the answer is `503` with
+  the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. An answer from another model than the request names is
+  passed on but not stored: it would be served as the request's model's own after the outage. With every breaker open the answer is `503` with
   `Retry-After`.
 - **Fail open.** If the embedding server is down, requests go to the model as if the cache were not there
   (`x-semcache-bypass: embed-error`). The same holds for the store: with Redis unreachable a request is answered
@@ -255,7 +256,7 @@ headers, for a stream) and the client's `x-request-id`. Never the question, the 
 | `semcache_bypass_total{reason}` | why requests skipped the cache |
 | `semcache_guard_refused_total{check}` | semantic hits the guard refused, by the check that refused them |
 | `semcache_best_similarity` | similarity of the closest stored question, hit or not: where to put the threshold |
-| `semcache_stored_total`, `semcache_not_stored_total{reason}` | answers written, and answers kept out and why (`status`, `bad-json`, `finish-reason`, `tool-calls`, `stream-broken`, `incomplete-stream`, `store-error`) |
+| `semcache_stored_total`, `semcache_not_stored_total{reason}` | answers written, and answers kept out and why (`status`, `fallback-model`, `bad-json`, `finish-reason`, `tool-calls`, `stream-broken`, `incomplete-stream`, `store-error`) |
 | `semcache_entries` | answers held (memory store; for Redis see `/admin/stats`) |
 | `semcache_tokens_saved_total` | completion tokens served from the cache instead of generated |
 | `semcache_singleflight_shared_total` | duplicate misses that did not reach the model |

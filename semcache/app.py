@@ -6,7 +6,7 @@ Order of checks for one request:
   3. embed the question, closest stored question in the same scope
      with cosine similarity >= threshold                                  -> stored answer
   4. miss: one call to the model per identical in-flight request (single-flight), through the circuit breakers
-     and the fallback; a complete answer (finish_reason "stop") is stored
+     and the fallback; a complete answer (finish_reason "stop") from the model the request names is stored
 If the embedding server or the store fails, the request is answered by the model as if the cache were not there
 (fail open): a cache outage costs hit rate, never availability.
 """
@@ -38,6 +38,8 @@ def storable(reply: Reply) -> str | None:
     """Why this answer must not be cached, or None when it may be."""
     if reply.status != 200:
         return "status"
+    if reply.renamed:   # it would be served as the answer of the model the request names, long after the outage
+        return "fallback-model"
     try:
         doc = reply.json()
     except (ValueError, RecursionError):
@@ -309,6 +311,9 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
         if isinstance(reply, Reply):
             m.not_stored.labels("status").inc()
             return answer(reply, "miss")
+        if reply.renamed:   # another model's answer: see storable()
+            m.not_stored.labels("fallback-model").inc()
+            return streamed(reply, "miss", drop_usage=add_usage)
         return streamed(reply, "miss", tee=StoreWhenComplete(key, vec), drop_usage=add_usage)
 
     @app.post("/v1/chat/completions")
