@@ -190,8 +190,12 @@ def unknown_variables(env=None) -> list[str]:
 
 def hide_password(value):
     """A URL with its password, if it has one, shown as (set): redis-py reads the password from
-    redis://user:PASSWORD@host, and that is how many write it. Anything else is returned as it is."""
-    if not isinstance(value, str) or "@" not in value or "://" not in value:
+    redis://user:PASSWORD@host, and that is how many write it, or from ?password=PASSWORD, the way to give one with
+    a unix:// socket. Anything else is returned as it is."""
+    if not isinstance(value, str) or "://" not in value:
+        return value
+    value = re.sub(r"([?&](?:ssl_)?password=)[^&#]+", r"\1(set)", value)
+    if "@" not in value:
         return value
     parts = urlsplit(value)
     if parts.password is None:

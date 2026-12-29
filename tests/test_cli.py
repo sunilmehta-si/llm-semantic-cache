@@ -270,3 +270,17 @@ async def test_a_key_that_cannot_be_sent_in_a_header_stops_start_up_by_name():
             assert (code, out) == (1, f"error: {name} must be printable ASCII: it is sent in a header\n")
         assert run({**env, name: "sk-" + "Az09._~+/="})[0] == 0
     assert run({"SEMCACHE_REDIS_PASSWORD": "mot-de-passe-cl" + "\u00e9"})[0] == 0      # not a header
+
+
+def test_config_hides_a_redis_password_given_as_a_url_option():
+    # redis-py takes the password from the query too; for a unix socket that is the form its documentation shows.
+    from semcache.config import Settings
+    secret = "hunter2" + "-secret"
+    for url, shown in ((f"unix:///run/redis.sock?db=0&password={secret}", "unix:///run/redis.sock?db=0&password=(set)"),
+                       (f"rediss://redis:6379/0?password={secret}&ssl_password={secret}&protocol=3",
+                        "rediss://redis:6379/0?password=(set)&ssl_password=(set)&protocol=3"),
+                       (f"redis://bob:{secret}@redis?password={secret}", "redis://bob:(set)@redis?password=(set)")):
+        env = {"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}
+        code, out = run(env)
+        assert code == 0 and json.loads(out)["redis_url"] == shown
+        assert secret not in repr(Settings.from_env(env))
