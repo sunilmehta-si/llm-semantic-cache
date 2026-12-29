@@ -407,3 +407,33 @@ async def test_a_stream_that_breaks_after_it_began_does_not_open_the_breaker():
             await h.ask(f"question {i}", stream=True)
     h.primary.break_after = None
     assert (await h.ask(Q, stream=True)).status_code == 200
+
+
+async def test_a_hundred_slow_readers_do_not_make_a_healthy_model_look_down():
+    """httpx opens at most 100 connections unless it is told otherwise. With 100 streams going out to slow readers the
+    next request waited for a free one until the timeout, got a 502, and the wait counted against the model."""
+    from semcache.app import build_upstream
+    from semcache.config import Settings
+    from semcache.metrics import Metrics
+
+    async def model(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+        await writer.drain()
+
+    server = await asyncio.start_server(model, "127.0.0.1", 0, backlog=200)
+    port = server.sockets[0].getsockname()[1]
+    up = build_upstream(Settings(upstream_url=f"http://127.0.0.1:{port}", upstream_timeout=0.5, breaker_failures=1),
+                        Metrics())
+    body = {"model": "m", "stream": True, "messages": [{"role": "user", "content": Q}]}
+    held = [await up.stream(body) for _ in range(100)]
+    try:
+        reply = await up.stream(body)
+        assert isinstance(reply, Stream), reply.body
+        assert up.targets[0].breaker.state == "closed"
+        held.append(reply)
+    finally:
+        for st in held:
+            await st.response.aclose()
+        await up.aclose()
+        server.close()

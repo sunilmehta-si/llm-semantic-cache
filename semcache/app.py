@@ -75,8 +75,8 @@ def completion_tokens(doc: dict) -> int:
 class ModelStream(StreamingResponse):
     """A model's stream on its way to the client, closed however the response ends. A client that hangs up while a
     piece is being sent cancels the response with its body generator suspended (or not started), so the generator's
-    own clean-up does not run. With the access log on, each such client kept one of the pool's 100 connections, and
-    the model went on writing to it."""
+    own clean-up does not run. With the access log on, each such client kept a connection to the model, and the
+    model went on writing to it."""
 
     def __init__(self, st: Stream, content, headers: dict):
         super().__init__(content, media_type=st.content_type, headers=headers)
@@ -95,7 +95,11 @@ def bearer(key: str) -> dict:
 
 def build_upstream(s: Settings, metrics: Metrics) -> Upstream:
     def client(url, key):
-        return httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key))
+        # No limit on connections: each answers a client that is connected here already, and it is the model server
+        # that knows how many requests it can take. With httpx's 100, a request past them waited in semcache until
+        # the timeout, was a 502, and counted against a healthy model.
+        return httpx.AsyncClient(base_url=url, timeout=s.upstream_timeout, headers=bearer(key),
+                                 limits=httpx.Limits(max_connections=None, max_keepalive_connections=100))
 
     targets = [Target("primary", client(s.upstream_url, s.upstream_api_key),
                       CircuitBreaker(s.breaker_failures, s.breaker_reset_seconds))]
