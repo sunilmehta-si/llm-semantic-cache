@@ -797,6 +797,27 @@ async def test_the_models_retry_after_reaches_the_client():
         assert r.status_code == 429 and r.headers["retry-after"] == "7", fields
 
 
+async def test_retry_after_is_the_time_left_until_a_server_is_tried_again():
+    h = Harness(fallback=True)
+    h.primary.status = 503
+    for i in range(3):
+        await h.ask(f"q{i}")            # the primary's breaker opens; the fallback answers
+    h.clock.t += 20.5
+    h.fallback.status = 503
+    for i in range(3):
+        await h.ask(f"r{i}")
+    assert (await h.ask("q-after")).headers["retry-after"] == "10"   # 9.5 s until the primary's trial, not 30
+
+
+async def test_retry_after_is_never_zero():
+    """A reset time under a second was sent as 0: every client told to try again at once."""
+    h = Harness(breaker_reset_seconds=0.5)
+    h.primary.status = 503
+    for i in range(3):
+        await h.ask(f"q{i}")
+    assert (await h.ask("q-after")).headers["retry-after"] == "1"
+
+
 async def test_a_503_with_every_breaker_open_says_what_the_cache_did():
     """ "Every response says what happened", but the 503 semcache answers itself carried no x-semcache: it was timed
     as "rejected" in semcache_request_seconds while semcache_requests_total counted it as a miss or a bypass, and

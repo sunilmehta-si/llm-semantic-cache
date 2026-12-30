@@ -66,6 +66,17 @@ def test_overhead_questions_are_far_apart_and_hits_share_their_words():
     assert base @ np.array(stub.embedding(BASE_Q + "!!!")) > 0.9999
 
 
+@pytest.mark.parametrize("n", ["0", "-5", "1950", "5000"])
+def test_overhead_refuses_a_count_it_cannot_measure(n, tmp_path, capsys):
+    """The semantic questions grow by a mark each, and past SEMCACHE_MAX_SEMANTIC_CHARS they are misses: -n 5000
+    stopped half way with "expected semantic, got miss", and -n 0 after the first path with a traceback."""
+    from bench.overhead import main as overhead
+    with pytest.raises(SystemExit) as e:
+        overhead(["--semcache", "http://127.0.0.1:1", "--model", "http://127.0.0.1:1", "--admin-token", "t",
+                  "--store", "memory", "-n", n, "--out", str(tmp_path / "o.json")])
+    assert e.value.code == 2 and "-n must be from 1 to" in capsys.readouterr().err
+
+
 def test_the_guard_benchmark_takes_pairs_that_all_have_one_label():
     # A pairs file of paraphrases only (or of different questions only) went through bench/threshold.py, which
     # reports a rate over no pairs as 0, and then stopped bench/guard.py with a ZeroDivisionError.

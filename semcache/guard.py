@@ -23,8 +23,11 @@ NEGATIONS = frozenset({"not", "no", "never", "none", "nobody", "nothing", "neith
 # A number keeps its minus sign when the sign stands on its own ("-40", not the hyphen in "covid-19" or "1-2"),
 # so "-40 degrees" and "40 degrees" are different numbers, and ".5" its point. Fractions and superscripts written as
 # one character ("½ cup", "x²") are numbers too.
-_TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|(?<![\w.,])-(?:\d+(?:[.,]\d+)*|\.\d+)|(?<![\w.])\.\d+|\d+(?:[.,]\d+)*"
-                    "|[\u00b2\u00b3\u00b9\u00bc-\u00be\u2070\u2074-\u2079\u2080-\u2089\u2150-\u215e]")
+_ONE_CHAR = "\u00b2\u00b3\u00b9\u00bc-\u00be\u2070\u2074-\u2079\u2080-\u2089\u2150-\u215e"
+# A word is letters of any alphabet: with a-z alone "Noël" was read as "no" and "l", a negation.
+_LETTERS = rf"[^\W\d_{_ONE_CHAR}]+"
+_TOKEN = re.compile(rf"{_LETTERS}(?:'{_LETTERS})?|(?<![\w.,])-(?:\d+(?:[.,]\d+)*|\.\d+)|(?<![\w.])\.\d+"
+                    rf"|\d+(?:[.,]\d+)*|[{_ONE_CHAR}]")
 # Commas between groups of digits, 1,000 or the Indian 12,34,567; in "1,5 mg" the comma is a decimal point.
 _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?")
 
@@ -39,7 +42,7 @@ _APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff
 def tokens(text: str) -> list[str]:
     """Lower-case words and numbers; "don't" (and "don’t") is read as "do" and "not"."""
     out = []
-    for t in _TOKEN.findall(text.lower().translate(_APOSTROPHES)):
+    for t in _TOKEN.findall(unicodedata.normalize("NFC", text).lower().translate(_APOSTROPHES)):
         if t.endswith("n't"):
             out += [t[:-3], "not"]
         else:

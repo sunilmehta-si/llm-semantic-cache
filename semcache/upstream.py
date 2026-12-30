@@ -42,13 +42,30 @@ class Stream:
     on_start: object = None  # called once, when the model has begun to write (or ended without a word)
     on_error: object = None  # called when the stream breaks, with whether it had begun
     renamed: str = ""       # as Reply.renamed
+    pieces: object = None   # set by begin(): the rest of the stream, and its first piece
+    first: bytes = b""
+
+    async def begin(self):
+        """Read the first piece, before anything of this stream is sent on. When it does not come the stream is
+        closed and the error raised, and another server can still be asked."""
+        self.pieces = self.response.aiter_bytes()
+        try:
+            self.first = await anext(self.pieces, b"")
+        except BaseException:   # a client that hung up, too: the connection must not outlive the request
+            await self.response.aclose()
+            raise
 
     async def chunks(self):
         """The stream as the model wrote it, decoded: a gateway in front of the model may gzip it (httpx asks for
         gzip), and the client is sent no Content-Encoding header, so raw bytes would reach it compressed."""
         begun = False
         try:
-            async for data in self.response.aiter_bytes():
+            if self.first:
+                begun = True
+                if self.on_start is not None:
+                    self.on_start()
+                yield self.first
+            async for data in self.pieces or self.response.aiter_bytes():
                 if not begun:
                     begun = True
                     if self.on_start is not None:
@@ -114,11 +131,12 @@ class Upstream:
         return last
 
     async def stream(self, body: dict, headers: dict | None = None) -> "Stream | Reply":
-        """Like chat(), for a streaming request: the fallback and the breakers act on the status, before the first
-        byte of the answer, and the answer is then passed on as the model writes it. Once streaming has started
-        there is nothing to fall back to; a stream that breaks is cut off for the client too. A 200 is not yet a
+        """Like chat(), for a streaming request: the fallback and the breakers act before the first byte of the
+        answer, and the answer is then passed on as the model writes it. Once streaming has started there is nothing
+        to fall back to; a stream that breaks is cut off for the client too. A 200 is not yet a
         success for the breaker: servers send it before the engine has written anything, so the first piece is, and
-        a stream that breaks or times out before it is a failure."""
+        a stream that breaks or times out before it is a failure. With another server to ask, the first piece is
+        waited for here, so such a failure falls back as a refused call does."""
         last: Reply | None = None
         for t in self.targets:
             if not t.breaker.allow():
@@ -158,14 +176,25 @@ class Upstream:
                 t.breaker.success()
                 self._report(t.name, str(r.status_code))
                 return reply
-            self._report(t.name, "ok")
 
             def broke(begun: bool, t=t):
                 if not begun:
                     t.breaker.failure()
                 self._report(t.name, "stream-broken")
 
-            return Stream(t.name, r, ctype, on_start=t.breaker.success, on_error=broke, renamed=t.renamed(body))
+            st = Stream(t.name, r, ctype, on_start=t.breaker.success, on_error=broke, renamed=t.renamed(body))
+            if t is not self.targets[-1]:
+                try:
+                    await st.begin()
+                except httpx.HTTPError as e:
+                    t.breaker.failure()
+                    self._report(t.name, "error")
+                    msg = {"error": {"message": f"{type(e).__name__} from {t.name}", "type": "upstream_error"}}
+                    last = Reply(502, json.dumps(msg).encode(), "application/json", t.name,
+                                 time.perf_counter() - start)
+                    continue
+            self._report(t.name, "ok")
+            return st
         if last is None:
             raise NoUpstream("every upstream's circuit breaker is open")
         return last

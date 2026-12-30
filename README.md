@@ -109,7 +109,8 @@ gateway that sets the header from its own authentication and overwrites what the
   a trial whose client hung up before the answer is given up after another reset period. A 400 is the request's
   fault and is returned as is, not retried.
 - **Fallback.** With `SEMCACHE_FALLBACK_URL` set, a failed or skipped primary is followed by the fallback, with
-  the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. An answer from another model than the request names is
+  the model renamed to `SEMCACHE_FALLBACK_MODEL` if set. A stream that breaks before its first piece falls back
+  too, so the response headers of a primary's stream are sent with its first piece. An answer from another model than the request names is
   passed on but not stored: it would be served as the request's model's own after the outage. With every breaker
   open the answer is `503` with `Retry-After`.
 - **Fail open.** If the embedding server is down, requests go to the model as if the cache were not there

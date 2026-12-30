@@ -11,6 +11,7 @@ If the embedding server or the store fails, the request is answered by the model
 (fail open): a cache outage costs hit rate, never availability.
 """
 import asyncio
+import math
 import time
 from contextlib import asynccontextmanager
 from http.cookiejar import DefaultCookiePolicy
@@ -249,10 +250,13 @@ def create_app(settings: Settings | None = None, *, embedder=None, store=None, u
 
     def unavailable(e: Exception, result: str, extra: dict | None = None) -> Response:
         """The 503 for a request no model server could be asked about. It says what the cache did, as every other
-        answer does: without x-semcache it was timed as "rejected" while the request counter had it as a miss."""
+        answer does: without x-semcache it was timed as "rejected" while the request counter had it as a miss.
+        Retry-After is a whole number of seconds: the time until the first server is tried again, rounded up, since 0
+        tells every client to come back at once."""
+        wait = max(1, math.ceil(min(t.breaker.wait() for t in upstream.targets)))
         return JSONResponse({"error": {"message": str(e), "type": "upstream_unavailable"}}, status_code=503,
                             headers={"x-semcache": result, **(extra or {}),
-                                     "retry-after": str(int(s.breaker_reset_seconds))})
+                                     "retry-after": str(wait)})
 
     def too_large() -> Response:
         return JSONResponse({"error": {"message": f"request body is over {s.max_body_bytes} bytes",

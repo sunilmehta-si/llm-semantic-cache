@@ -38,6 +38,15 @@ tenant whose header name is not ASCII are not found again. semcache no longer li
 - **A model, fallback or embedding URL with a query is refused at start-up.** `https://gateway/openai?api-version=1`
   was called as `/openai?api-version=1/v1/chat/completions`.
 - `bench/guard.py` on pairs that all have one label reports a rate of 0; it divided by zero.
+- **A stream that breaks before its first piece goes to the fallback.** The primary's 200 was passed on at once, so an
+  engine that died or hung behind it cut the client off with the fallback standing by. With a fallback set, the
+  response headers of the primary's stream are now sent with its first piece.
+- **A stream that ends in `data: [DONE]` with no blank line after it is stored.** With a server that ends its streams
+  so, no streamed answer was ever a hit.
+- **`Retry-After` is the time until a model server is tried again**, rounded up and at least 1. It was the whole reset
+  time, and 0 for one under a second.
+- **The guard reads "Noël" as one word.** It was read as "no" and "l", which the negation check took for a "no".
+- `bench/overhead.py` refuses a `-n` it cannot measure (over 1,913, or under 1) instead of stopping half way.
 
 ## [0.4.0] - 2026-12-24
 

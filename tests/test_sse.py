@@ -56,6 +56,20 @@ def test_a_stream_without_done_is_not_complete():
     assert a.completion()["choices"][0]["message"]["content"] == "It is 30 days."
 
 
+@pytest.mark.parametrize("end", [b"data: [DONE]", b"data: [DONE]\n", b"data:[DONE]\r\n"])
+def test_a_done_with_no_blank_line_after_it_ends_the_stream(end):
+    """Clients read [DONE] line by line and take such a stream as whole; its answer was never stored."""
+    a = Assembler()
+    a.feed(b"".join(replay(completion()))[: -len(DONE)] + end)
+    assert a.complete()["choices"][0]["message"]["content"] == "It is 30 days."
+
+
+def test_an_event_cut_off_at_the_end_is_not_a_done():
+    a = Assembler()
+    a.feed(b"".join(replay(completion()))[: -len(DONE)] + b"data: [DON")
+    assert a.complete() is None
+
+
 def test_a_garbled_event_spoils_the_stream():
     a = Assembler()
     a.feed(b"data: {not json\n\n" + DONE)

@@ -34,6 +34,13 @@ class CircuitBreaker:
             return True
         return False
 
+    def wait(self) -> float:
+        """Seconds until allow() may let a request through again; 0 when it would now."""
+        if self.opened_at is None:
+            return 0.0
+        since = self.trial_at if self.trial else self.opened_at
+        return max(0.0, self.reset_after - (self.clock() - since))
+
     def success(self):
         self.count, self.opened_at, self.trial = 0, None, False
 
