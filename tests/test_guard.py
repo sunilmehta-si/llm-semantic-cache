@@ -42,6 +42,9 @@ def test_tokens_split_contractions_into_not():
     ("Why can\u00b4t I cancel?", "Why can I cancel?", "negation"),       # the accent key beside it, on many layouts
     ("Why can`t I cancel?", "Why can I cancel?", "negation"),
     ("Why can\u00b4t I cancel?", "Why can't I cancel?", None),
+    ("Shops open on Noël", "Shops open on Christmas", None),       # a letter outside a-z does not end a word: no "no"
+    ("Shops open on Noël", "Shops open on Christmas", None),      # the same name with a combining mark
+    ("Can I not cancel my Noël order?", "Can I cancel my Noël order?", "negation"),
     ("Flights from Paris to Rome", "Flights from Rome to Paris", None),  # word order: not a word check
 ])
 def test_conflict(asked, stored, want):
