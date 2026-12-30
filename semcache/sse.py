@@ -150,6 +150,8 @@ class Assembler:
         return doc
 
     def complete(self) -> dict | None:
+        if not self.done and b"".join(self.buf.split()) == b"data:[DONE]":
+            self.done = True             # the last event, with no blank line after it: clients read it as the end too
         if not self.done or self.bad or not self.choices:
             return None
         return self.completion()
