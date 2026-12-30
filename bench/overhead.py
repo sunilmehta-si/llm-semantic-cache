@@ -27,6 +27,10 @@ import httpx
 import numpy as np
 
 BASE_Q = "How long do I have to return an item"
+WARMUP = 50
+# Each semantic question is BASE_Q and one more mark than the last, and semcache compares a question over 2,000
+# characters (SEMCACHE_MAX_SEMANTIC_CHARS) exactly only: past this many the "semantic" requests are misses.
+MOST = 2000 - len(BASE_Q) - WARMUP - 1
 
 
 def body(question: str, temperature: float = 0) -> dict:
@@ -73,7 +77,7 @@ def fill(client: httpx.Client, base: str, token: str, n: int):
     assert r.json()["imported"] == n, r.json()
 
 
-def run(semcache: str, model: str, token: str, n: int, warmup: int = 50) -> dict:
+def run(semcache: str, model: str, token: str, n: int, warmup: int = WARMUP) -> dict:
     chat = "/v1/chat/completions"
     out = {}
     with httpx.Client(timeout=30) as c:
@@ -104,6 +108,8 @@ def main(argv=None):
     p.add_argument("-n", type=int, default=1000)
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
+    if not 1 <= a.n <= MOST:
+        p.error(f"-n must be from 1 to {MOST}, got {a.n}")
     res = {"store": a.store, "requests_per_path": a.n, "machine": f"{platform.system()} {platform.machine()}",
            "python": platform.python_version(), "paths": run(a.semcache, a.model, a.admin_token, a.n)}
     with open(a.out, "w") as f:
