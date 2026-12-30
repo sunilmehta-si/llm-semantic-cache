@@ -74,6 +74,25 @@ async def test_a_streamed_request_falls_back_before_the_first_byte():
     assert h.fallback.bodies[-1]["model"] == "small-model"
 
 
+async def test_a_stream_that_breaks_before_its_first_piece_is_answered_by_the_fallback():
+    """The primary's 200 was passed on at once, so an engine that died behind it cut the client off with the fallback
+    standing by: "a failed primary is followed by the fallback" held for every other failure."""
+    h = Harness(fallback=True)
+    h.primary.break_after = 0
+    r = await h.ask(Q, stream=True)
+    assert r.headers["x-semcache-upstream"] == "fallback" and content(r) == "It is 30 days."
+    assert h.metric("semcache_upstream_requests_total", upstream="primary", outcome="error") == 1
+    assert h.metric("semcache_upstream_streams_total", upstream="primary") == 0   # the client was sent none
+
+
+async def test_a_stream_that_breaks_after_its_first_piece_does_not_fall_back():
+    h = Harness(fallback=True)
+    h.primary.break_after = 1
+    with pytest.raises(httpx.ReadError):
+        await h.ask(Q, stream=True)
+    assert h.fallback.calls == 0
+
+
 async def test_a_400_on_a_streamed_request_comes_back_as_json():
     h = Harness(fallback=True)
     h.primary.status = 400
@@ -388,15 +407,14 @@ async def test_a_model_that_answers_200_and_then_hangs_opens_the_breaker():
     h.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://semcache")
     for _ in range(3):
         assert breaker.state == "closed"
-        with pytest.raises(Exception, match="no data"):
-            await h.ask(Q, stream=True)
+        r = await h.ask("When does it arrive?", stream=True, temperature=1)
+        assert r.headers["x-semcache-upstream"] == "fallback" and content(r) == "It is 30 days."
     assert breaker.state == "open"
     r = await h.ask(Q, stream=True)
     assert r.headers["x-semcache-upstream"] == "fallback" and content(r) == "It is 30 days."
     h.clock.t += 30                       # the trial hangs too: open for another reset period, not closed by the 200
-    with pytest.raises(Exception, match="no data"):
-        await h.ask("Where is my order?", stream=True)
-    assert breaker.state == "open"
+    r = await h.ask("Where is my order?", stream=True)
+    assert breaker.state == "open" and r.headers["x-semcache-upstream"] == "fallback"
 
 
 async def test_a_stream_that_breaks_after_it_began_does_not_open_the_breaker():
