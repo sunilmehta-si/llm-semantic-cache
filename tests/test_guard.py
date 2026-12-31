@@ -18,6 +18,9 @@ def test_tokens_split_contractions_into_not():
     ("Is 1,000 enough?", "Is 1000 enough?", None),                       # same number, other spelling
     ("What happens at -40 degrees?", "What happens at 40 degrees?", "numbers"),
     ("What happens at \u221240 degrees?", "What happens at -40 degrees?", None),   # the minus sign U+2212
+    ("Why is my balance -$40?", "Why is my balance $40?", "numbers"),   # the sign goes before the currency's
+    ("Why is my balance \u2212\u20ac1,000?", "Why is my balance -\u20ac1000?", None),
+    ("Is it $10-$20?", "Is it $10 to $20?", None),                       # a range, as in 1-2 days
     ("Is a 1,5 mg dose safe?", "Is a 15 mg dose safe?", "numbers"),     # a decimal comma, not a thousands one
     ("Is a .5 mg dose safe?", "Is a 5 mg dose safe?", "numbers"),
     ("Is a .5 mg dose safe?", "Is a 0.5 mg dose safe?", None),

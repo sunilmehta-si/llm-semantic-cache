@@ -28,6 +28,8 @@ _ONE_CHAR = "\u00b2\u00b3\u00b9\u00bc-\u00be\u2070\u2074-\u2079\u2080-\u2089\u21
 _LETTERS = rf"[^\W\d_{_ONE_CHAR}]+"
 _TOKEN = re.compile(rf"{_LETTERS}(?:'{_LETTERS})?|(?<![\w.,])-(?:\d+(?:[.,]\d+)*|\.\d+)|(?<![\w.])\.\d+"
                     rf"|\d+(?:[.,]\d+)*|[{_ONE_CHAR}]")
+# The minus of an amount of money stands before the currency's sign: -$40.
+_MINUS_MONEY = re.compile(r"(?<![\w.,])-([$\u20ac\u00a3\u00a5\u20b9])(?=\.?\d)")
 # Commas between groups of digits, 1,000 or the Indian 12,34,567; in "1,5 mg" the comma is a decimal point.
 _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?")
 
@@ -42,7 +44,8 @@ _APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\uff
 def tokens(text: str) -> list[str]:
     """Lower-case words and numbers; "don't" (and "don’t") is read as "do" and "not"."""
     out = []
-    for t in _TOKEN.findall(unicodedata.normalize("NFC", text).lower().translate(_APOSTROPHES)):
+    text = unicodedata.normalize("NFC", text).lower().translate(_APOSTROPHES)
+    for t in _TOKEN.findall(_MINUS_MONEY.sub(r"\1-", text)):
         if t.endswith("n't"):
             out += [t[:-3], "not"]
         else:
