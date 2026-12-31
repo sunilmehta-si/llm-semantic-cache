@@ -3,7 +3,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field, fields
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx
 
@@ -134,6 +134,11 @@ class Settings:
                                  "which is sent in its place; set one of the two")
         if self.store == "redis":
             _check_url("redis_url", self.redis_url, ("redis", "rediss", "unix"))
+            parts = urlsplit(self.redis_url)
+            if self.redis_password and (parts.password or parse_qs(parts.query).get("password")):
+                # redis-py takes the URL's password over the one it is given
+                raise ValueError("SEMCACHE_REDIS_PASSWORD would not be sent: SEMCACHE_REDIS_URL holds a password, "
+                                 "which is sent in its place; set one of the two")
 
 
 def sendable(key: str) -> bool:

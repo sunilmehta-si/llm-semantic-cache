@@ -298,3 +298,18 @@ def test_a_url_with_a_user_and_an_api_key_for_the_same_server_stop_start_up():
             assert code == 1 and out.startswith(f"error: {key} would not be sent: {url} names a user"), out
             assert secret not in out
             assert run({url: f"http://{user}gateway:8000"})[0] == 0
+
+
+def test_a_redis_password_in_the_url_and_in_its_own_variable_stops_start_up():
+    # redis-py takes what the URL says over what it is given beside it. After a rotation in SEMCACHE_REDIS_PASSWORD the
+    # old password in the URL was still the one sent, every call failed, and nothing said why.
+    old, new = "old-" + "hunter2", "new-" + "hunter2"
+    for url in (f"redis://:{old}@redis:6379/0", f"rediss://bob:{old}@redis", f"unix:///run/redis.sock?password={old}",
+                f"redis://redis:6379/0?protocol=3&password={old}"):
+        env = {"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url}
+        code, out = run({**env, "SEMCACHE_REDIS_PASSWORD": new})
+        assert code == 1 and out.startswith("error: SEMCACHE_REDIS_PASSWORD would not be sent: SEMCACHE_REDIS_URL"), out
+        assert old not in out and new not in out
+        assert run(env)[0] == 0
+    for url in ("redis://bob@redis:6379/0", f"rediss://redis?ssl_password={old}"):   # a user; a key file's password
+        assert run({"SEMCACHE_STORE": "redis", "SEMCACHE_REDIS_URL": url, "SEMCACHE_REDIS_PASSWORD": new})[0] == 0
