@@ -91,6 +91,9 @@ class Settings:
             raise ValueError("SEMCACHE_PARTITION=caller needs SEMCACHE_API_KEYS_FILE: the caller is the key's name")
         secret = {"authorization", "cookie", "proxy-authorization", "x-api-key", "api-key"}
         header = self.partition[len("header:"):].strip().lower() if self.partition.startswith("header:") else ""
+        if header and not re.fullmatch(r"[a-z0-9!#$%&'*+.^_`|~-]+", header):   # RFC 9110 5.1
+            # No request carries it, so each would be one that names no tenant, and nothing would ever be cached.
+            raise ValueError(f"SEMCACHE_PARTITION names {header!r}, which cannot be a header's name")
         if header in secret:
             # The partition is kept with every answer, in plain text: /admin/export writes it out and
             # /admin/cache?partition= takes it, so partitioning by a credential would store the credential.

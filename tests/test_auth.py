@@ -100,6 +100,12 @@ async def test_partitioned_by_header(store_kind):
     assert (await h.ask(Q, headers={"x-tenant": "acme"})).headers["x-semcache"] == "exact"
 
 
+def test_a_partition_header_may_have_any_name_a_header_can():
+    from semcache.config import Settings
+    for name in ("X-Tenant", " x-tenant ", "x_tenant", "Tenant.Id", "X-Tenant-2"):
+        assert Settings.from_env({"SEMCACHE_PARTITION": f"header:{name}"}).partition == f"header:{name}".strip()
+
+
 async def test_without_the_partition_header_nothing_is_cached():
     h = Harness(partition="header:X-Tenant")
     for _ in range(2):
@@ -115,6 +121,11 @@ async def test_without_the_partition_header_nothing_is_cached():
     ("header:Authorization", "must not be the authorization header"),   # would store every client's key
     ("header: x-api-key", "must not be the x-api-key header"),
     ("header:Cookie", "must not be the cookie header"),
+    # names no request can carry: every request went uncached, as one that names no tenant
+    ("header:X Tenant", "SEMCACHE_PARTITION names 'x tenant', which cannot be a header's name"),
+    ("header:X-Tenant,X-Org", "cannot be a header's name"),
+    ("header:X-Tenant:", "cannot be a header's name"),
+    ("header:Mandant-Köln", "cannot be a header's name"),
 ])
 def test_bad_partition_settings(value, message):
     from semcache.config import Settings
