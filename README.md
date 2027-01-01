@@ -286,7 +286,7 @@ unreachable a call that needs it answers `503` and says what failed.
 | Call | What it does |
 |---|---|
 | `GET /admin/stats` | version, store, entries, generations in flight, each breaker's state, client keys in force, the embedding cache's fill, the settings that decide hits |
-| `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
+| `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant, and needed with `SEMCACHE_PARTITION=caller`: the key's name) |
 | `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
 | `DELETE /admin/cache?all=true` | remove every answer (without a parameter, or with an empty one, the call is refused) |

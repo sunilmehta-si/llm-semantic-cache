@@ -136,6 +136,21 @@ async def test_lookup_in_a_tenants_partition():
     assert (await look("")).json()["reason"] == "no-partition"
 
 
+async def test_lookup_with_answers_kept_by_caller_asks_for_the_caller(tmp_path):
+    # Without ?partition= it said "miss" to a question the cache held an answer for: it looked among the answers of
+    # no caller, and a chat request without one is a 401.
+    key = "sk-" + "a" * 8
+    keys = tmp_path / "keys"
+    keys.write_text(f"shop-a:{key}\n")
+    h = Harness(admin_token="admin-secret", partition="caller", api_keys_file=str(keys))
+    await h.ask(Q, headers={"authorization": f"Bearer {key}"})
+    for params in (None, {"partition": ""}):
+        r = await h.http.post("/admin/lookup", json=chat(Q), params=params, headers=ADMIN)
+        assert r.status_code == 400 and "partition=" in r.json()["error"]["message"], r.text
+    r = await h.http.post("/admin/lookup", json=chat(Q), params={"partition": "shop-a"}, headers=ADMIN)
+    assert r.json()["result"] == "exact"
+
+
 def test_readme_admin_table_matches_the_routes():
     import re
     from pathlib import Path
