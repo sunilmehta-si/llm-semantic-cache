@@ -291,7 +291,7 @@ unreachable a call that needs it answers `503` and says what failed.
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
 | `DELETE /admin/cache?all=true` | remove every answer (without a parameter, or with an empty one, the call is refused) |
 | `GET /admin/export` | every live answer with its vector, as JSON lines: every tenant's questions and answers, so keep the file as safe as the cache |
-| `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines are counted and skipped |
+| `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines, and answers older than the one held for the same request, are counted and skipped |
 
 To keep a memory store's answers across a rollout, or move them into Redis:
 

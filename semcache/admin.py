@@ -152,13 +152,14 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
     @app.post("/admin/import")
     async def import_(request: Request):
         """Load answers written by /admin/export. An answer past the TTL is skipped; the others keep their age, so
-        they expire when they would have. A line that does not parse is counted and skipped, not fatal, and so is
-        one whose vector is zero, not finite, or of another length than the vectors already in its scope (which
-        stopped the import with a 500 halfway)."""
+        they expire when they would have. One the store already holds a fresher answer for is skipped too: a pod
+        answers requests before its import runs, and an old file must not undo that. A line that does not parse is
+        counted and skipped, not fatal, and so is one whose vector is zero, not finite, or of another length than the
+        vectors already in its scope (which stopped the import with a 500 halfway)."""
         if (refused := allowed(request)) is not None:
             return refused
         now = getattr(store, "clock", time.time)()
-        counts = {"imported": 0, "expired": 0, "bad": 0}
+        counts = {"imported": 0, "expired": 0, "older": 0, "bad": 0}
         buf = b""
 
         async def load(line: bytes):
@@ -193,6 +194,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 return
             if now - created >= s.ttl_seconds:
                 counts["expired"] += 1
+                return
+            held = await ask_store(store.get(key.exact))
+            if held is not None and held.created > created:
+                counts["older"] += 1
                 return
             await ask_store(store.put(key, vec, response, created=created))
             counts["imported"] += 1
