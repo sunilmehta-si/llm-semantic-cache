@@ -383,7 +383,8 @@ word checks that a semantic hit must also pass; a hit that fails one goes to the
 
 - `numbers`: both questions hold the same numbers, each as often. "Tax brackets for 2024" never gets the answer for
   2025, "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a
-  minus), and "2 tablets 2 times a day" never gets the answer for "2 tablets a day".
+  minus), and "2 tablets 2 times a day" never gets the answer for "2 tablets a day". A number written as a word
+  ("three days") is not read.
 - `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
   apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one, and so do the accent and the
   backtick typed in its place ("can´t").

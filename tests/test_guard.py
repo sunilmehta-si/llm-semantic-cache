@@ -48,6 +48,10 @@ def test_tokens_split_contractions_into_not():
     ("Shops open on Noël", "Shops open on Christmas", None),       # a letter outside a-z does not end a word: no "no"
     ("Shops open on Noël", "Shops open on Christmas", None),      # the same name with a combining mark
     ("Can I not cancel my Noël order?", "Can I cancel my Noël order?", "negation"),
+    ("百度是什么?", "什么是百度?", None),   # what is Baidu, both ways round: 百 was read as 100 and 什 as 10
+    ("什么是 2024 年的税率?", "什么是 2025 年的税率?", "numbers"),
+    ("三天可以退货吗?", "五天可以退货吗?", "numbers"),   # returns within three days, or five: still told apart
+    ("Chapter Ⅳ summary", "Chapter Ⅴ summary", "numbers"),
     ("Flights from Paris to Rome", "Flights from Rome to Paris", None),  # word order: not a word check
 ])
 def test_conflict(asked, stored, want):

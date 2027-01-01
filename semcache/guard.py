@@ -32,6 +32,9 @@ _TOKEN = re.compile(rf"{_LETTERS}(?:'{_LETTERS})?|(?<![\w.,])-(?:\d+(?:[.,]\d+)*
 _MINUS_MONEY = re.compile(r"(?<![\w.,])-([$\u20ac\u00a3\u00a5\u20b9])(?=\.?\d)")
 # Commas between groups of digits, 1,000 or the Indian 12,34,567; in "1,5 mg" the comma is a decimal point.
 _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?")
+# Chinese numerals that count in tens and up. In front of a word that is no number they are mostly part of a name or a
+# phrase (百度, 什么); one to nine are not, and 三天 (three days) must stay apart from 五天 (five days).
+_MULTIPLIERS = frozenset("什百千万亿仟佰萬億")
 
 
 # Apostrophes as phones and word processors type them: "can’t" from an iPhone keyboard was read as "can" and "t",
@@ -61,6 +64,8 @@ def _numbers(ts: list[str]) -> Counter:
         digits = t.lstrip("-")
         if not digits[:1].isnumeric() and digits[:1] != ".":
             continue
+        if digits[0] in _MULTIPLIERS and digits[1:] and not digits[1].isnumeric():
+            continue          # a word that starts with a numeral: 百度 (Baidu) is not 100, nor 什么 (what) 10
         if digits[0] == ".":
             t = t.replace(".", "0.", 1)                    # .5 is 0.5
         elif not digits[0].isdecimal():
