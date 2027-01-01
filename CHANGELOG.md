@@ -56,6 +56,12 @@ connections to the model.
 - **The same vector is a hit at `SEMCACHE_THRESHOLD=1`.** About one in three missed by the rounding of 32-bit numbers.
 - **A partition header name no request can carry is refused at start-up.** semcache ran as a proxy that never cached.
 - **The guard tells `-$40` from `$40`**; the minus before a currency sign was dropped.
+- **`/admin/import` does not replace a fresher answer with an older one.** A pod answers requests before its import
+  runs. The older lines are counted in a new field of the response, `older`.
+- **`/admin/lookup` with `SEMCACHE_PARTITION=caller` and no `?partition=` is a 400** that asks for the key's name. It
+  said "miss" to questions the cache held an answer for.
+- The numbers check read the names 百度 and 什么 as 100 and 10, and sent such questions to the model. 三天 and 五天
+  (three and five days) are still told apart.
 
 ## [0.4.0] - 2026-12-24
 

@@ -104,7 +104,8 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
     async def lookup(request: Request, partition: str = ""):
         """What the cache would do with this chat request, without calling the model or counting a request: the
         result, the closest stored question and its similarity, the threshold, and the guard check that refused
-        a hit. For tuning the threshold on the questions users actually ask. ?partition= names the tenant."""
+        a hit. For tuning the threshold on the questions users actually ask. ?partition= names the tenant, and is
+        needed when answers are kept by caller."""
         if (refused := allowed(request)) is not None:
             return refused
         try:
@@ -113,6 +114,12 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
             body = None
         if not isinstance(body, dict):
             return JSONResponse({"error": {"message": "body must be a chat request", "type": "invalid_request_error"}},
+                                status_code=400)
+        if s.partition == "caller" and not partition:
+            # A chat request always has a caller here (without a key it is a 401), so there is nothing to look up: the
+            # answer was a "miss", from a partition no request can be in.
+            return JSONResponse({"error": {"message": "answers are kept by caller: give partition=, the name of the "
+                                                      "key to look up as", "type": "invalid_request_error"}},
                                 status_code=400)
         headers = dict(request.headers)
         headers.pop("cache-control", None)
@@ -152,13 +159,14 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
     @app.post("/admin/import")
     async def import_(request: Request):
         """Load answers written by /admin/export. An answer past the TTL is skipped; the others keep their age, so
-        they expire when they would have. A line that does not parse is counted and skipped, not fatal, and so is
-        one whose vector is zero, not finite, or of another length than the vectors already in its scope (which
-        stopped the import with a 500 halfway)."""
+        they expire when they would have. One the store already holds a fresher answer for is skipped too: a pod
+        answers requests before its import runs, and an old file must not undo that. A line that does not parse is
+        counted and skipped, not fatal, and so is one whose vector is zero, not finite, or of another length than the
+        vectors already in its scope (which stopped the import with a 500 halfway)."""
         if (refused := allowed(request)) is not None:
             return refused
         now = getattr(store, "clock", time.time)()
-        counts = {"imported": 0, "expired": 0, "bad": 0}
+        counts = {"imported": 0, "expired": 0, "older": 0, "bad": 0}
         buf = b""
 
         async def load(line: bytes):
@@ -193,6 +201,10 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
                 return
             if now - created >= s.ttl_seconds:
                 counts["expired"] += 1
+                return
+            held = await ask_store(store.get(key.exact))
+            if held is not None and held.created > created:
+                counts["older"] += 1
                 return
             await ask_store(store.put(key, vec, response, created=created))
             counts["imported"] += 1

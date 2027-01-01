@@ -286,12 +286,12 @@ unreachable a call that needs it answers `503` and says what failed.
 | Call | What it does |
 |---|---|
 | `GET /admin/stats` | version, store, entries, generations in flight, each breaker's state, client keys in force, the embedding cache's fill, the settings that decide hits |
-| `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant) |
+| `POST /admin/lookup` | a chat request's dry run: the result it would get, the closest stored question and its similarity, the guard check that refused it; no model call, not counted as a request (`?partition=` for a tenant, and needed with `SEMCACHE_PARTITION=caller`: the key's name) |
 | `DELETE /admin/cache?model=NAME` | remove one model's answers, after a new version is deployed |
 | `DELETE /admin/cache?partition=NAME` | remove one tenant's answers, when it leaves or asks for its data to be erased |
 | `DELETE /admin/cache?all=true` | remove every answer (without a parameter, or with an empty one, the call is refused) |
 | `GET /admin/export` | every live answer with its vector, as JSON lines: every tenant's questions and answers, so keep the file as safe as the cache |
-| `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines are counted and skipped |
+| `POST /admin/import` | load an export: answers keep their age and expire when they would have; expired and malformed lines, and answers older than the one held for the same request, are counted and skipped |
 
 To keep a memory store's answers across a rollout, or move them into Redis:
 
@@ -383,7 +383,8 @@ word checks that a semantic hit must also pass; a hit that fails one goes to the
 
 - `numbers`: both questions hold the same numbers, each as often. "Tax brackets for 2024" never gets the answer for
   2025, "-40 degrees" never gets the answer for "40 degrees" (a hyphen inside a word, as in "covid-19", is not a
-  minus), and "2 tablets 2 times a day" never gets the answer for "2 tablets a day".
+  minus), and "2 tablets 2 times a day" never gets the answer for "2 tablets a day". A number written as a word
+  ("three days") is not read.
 - `negation`: both questions negate, or neither does ("not", "no", "never", "without", "can't", ...). A curly
   apostrophe, as phone keyboards type it ("can’t"), reads the same as a straight one, and so do the accent and the
   backtick typed in its place ("can´t").

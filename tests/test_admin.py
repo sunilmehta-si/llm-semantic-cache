@@ -136,6 +136,21 @@ async def test_lookup_in_a_tenants_partition():
     assert (await look("")).json()["reason"] == "no-partition"
 
 
+async def test_lookup_with_answers_kept_by_caller_asks_for_the_caller(tmp_path):
+    # Without ?partition= it said "miss" to a question the cache held an answer for: it looked among the answers of
+    # no caller, and a chat request without one is a 401.
+    key = "sk-" + "a" * 8
+    keys = tmp_path / "keys"
+    keys.write_text(f"shop-a:{key}\n")
+    h = Harness(admin_token="admin-secret", partition="caller", api_keys_file=str(keys))
+    await h.ask(Q, headers={"authorization": f"Bearer {key}"})
+    for params in (None, {"partition": ""}):
+        r = await h.http.post("/admin/lookup", json=chat(Q), params=params, headers=ADMIN)
+        assert r.status_code == 400 and "partition=" in r.json()["error"]["message"], r.text
+    r = await h.http.post("/admin/lookup", json=chat(Q), params={"partition": "shop-a"}, headers=ADMIN)
+    assert r.json()["result"] == "exact"
+
+
 def test_readme_admin_table_matches_the_routes():
     import re
     from pathlib import Path
@@ -178,7 +193,7 @@ async def test_export_then_import_carries_answers_to_another_store(store_kind):
     dst.store.clock = src.store.clock                                # the same wall clock, as in production
     dst.embedder.set("What's the return window?", 10.0)
     r = await dst.http.post("/admin/import", content=dump + b"\nnot json\n", headers=ADMIN)
-    assert r.json() == {"imported": 2, "expired": 0, "bad": 1}
+    assert r.json() == {"imported": 2, "expired": 0, "older": 0, "bad": 1}
     assert (await dst.ask(Q)).headers["x-semcache"] == "exact"
     assert (await dst.ask("What's the return window?")).headers["x-semcache"] == "semantic"
     assert (await dst.ask("Tell me about returns. " * 200)).headers["x-semcache"] == "exact"
@@ -194,7 +209,7 @@ async def test_import_keeps_each_answers_age(store_kind):
     lines = [json.dumps({**row, "exact": "a" * 64, "created": h.clock.t - 3000}),
              json.dumps({**row, "exact": "b" * 64, "created": h.clock.t - 4000})]
     r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
-    assert r.json() == {"imported": 1, "expired": 1, "bad": 0}
+    assert r.json() == {"imported": 1, "expired": 1, "older": 0, "bad": 0}
     if store_kind == "redis":
         assert 590 <= await h.store.r.ttl(h.store._ek("a" * 64)) <= 600
     else:
@@ -228,7 +243,7 @@ async def test_import_skips_vectors_it_cannot_search_and_carries_on(store_kind):
              line("d", [float("nan"), 0.0, 0.0, 0.0]),   # not finite
              line("e", [0.0, 1.0, 0.0, 0.0], "q2")]      # after the bad ones, still imported
     r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
-    assert r.json() == {"imported": 2, "expired": 0, "bad": 3}
+    assert r.json() == {"imported": 2, "expired": 0, "older": 0, "bad": 3}
     found, sim = await h.store.search("s", np.asarray([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
     assert found.question == "q" and abs(sim - 1.0) < 1e-6
 
@@ -246,7 +261,7 @@ async def test_import_refuses_a_time_that_is_not_finite_and_caps_one_in_the_futu
              json.dumps({**row, "exact": "c" * 64, "created": h.clock.t + 86400}),
              json.dumps({**row, "exact": "d" * 64, "created": h.clock.t})]
     r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
-    assert r.json() == {"imported": 2, "expired": 0, "bad": 2}
+    assert r.json() == {"imported": 2, "expired": 0, "older": 0, "bad": 2}
     assert (await h.store.get("c" * 64)).created == h.clock.t
     if store_kind == "redis":
         assert await h.store.r.ttl(h.store._ek("c" * 64)) <= 3600
@@ -271,7 +286,7 @@ async def test_import_refuses_fields_of_the_wrong_type():
              json.dumps({**good, "model": ["m"]}), json.dumps({**good, "exact": None}),
              json.dumps({**good, "space": {}})]
     r = await h.http.post("/admin/import", content="\n".join(lines).encode(), headers=ADMIN)
-    assert r.json() == {"imported": 0, "expired": 0, "bad": 5}
+    assert r.json() == {"imported": 0, "expired": 0, "older": 0, "bad": 5}
     h.embedder.set("What is the return window for 2 items?", 5.0)
     assert (await h.ask("What is the return window for 2 items?")).status_code == 200
 
@@ -291,7 +306,7 @@ async def test_import_counts_a_line_that_is_not_an_answer_at_all_and_carries_on(
         content = line + "\n" + json.dumps(import_row(h.clock.t))
         r = await h.http.post("/admin/import", content=content.encode(), headers=ADMIN)
         assert r.status_code == 200, line[:20]
-        assert r.json() == {"imported": 1, "expired": 0, "bad": 1}, line[:20]
+        assert r.json() == {"imported": 1, "expired": 0, "older": 0, "bad": 1}, line[:20]
 
 
 async def test_import_refuses_an_answer_that_could_not_be_served():
@@ -311,7 +326,7 @@ async def test_import_refuses_an_answer_that_could_not_be_served():
                      {**completion(), "score": float("nan")}, {**completion(), "id": "\ud800"}):
         h = Harness(admin_token="admin-secret")
         r = await h.http.post("/admin/import", content=json.dumps({**good, "response": response}), headers=ADMIN)
-        assert r.json() == {"imported": 0, "expired": 0, "bad": 1}, response
+        assert r.json() == {"imported": 0, "expired": 0, "older": 0, "bad": 1}, response
         for stream in (False, True):
             assert (await h.ask(Q, stream=stream)).status_code == 200
 
@@ -436,6 +451,31 @@ async def test_an_imported_answer_goes_by_its_age_not_by_when_it_arrived():
     for _ in range(500):                                    # replacing an answer does not pile up its old ages
         await load("new", 0)
     assert await held() == ["newer", "new"] and len(h.store.ages) < 100
+
+
+async def test_an_import_does_not_replace_a_fresher_answer(store_kind):
+    # A pod answers requests before its import runs: the old pod's answer to the same question took the place of the
+    # one the model had just given, and was served until it expired.
+    import json
+    h = Harness(store_kind, admin_token="admin-secret", ttl_seconds=3600)
+    h.store.clock = h.clock
+    await h.ask(Q)
+    fresh = json.loads((await h.http.get("/admin/export", headers=ADMIN)).text)
+    old = {**fresh["response"], "choices": [{"index": 0, "finish_reason": "stop",
+                                             "message": {"role": "assistant", "content": "the old answer"}}]}
+
+    async def load(age):
+        row = {**fresh, "response": old, "created": h.clock.t - age}
+        return (await h.http.post("/admin/import", content=json.dumps(row).encode(), headers=ADMIN)).json()
+
+    async def served():
+        return (await h.ask(Q)).json()["choices"][0]["message"]["content"]
+
+    assert await load(600) == {"imported": 0, "expired": 0, "older": 1, "bad": 0}
+    assert await served() == "It is 30 days."
+    h.clock.t += 60                                         # and one written since is taken, as before
+    assert await load(30) == {"imported": 1, "expired": 0, "older": 0, "bad": 0}
+    assert await served() == "the old answer"
 
 
 async def test_a_tenant_whose_name_is_not_ascii_is_found_by_its_name():
