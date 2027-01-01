@@ -25,6 +25,10 @@ class Decision:
     too_old: bool = False               # a stored answer was found but is older than the client's max-age
 
 
+# Vectors hold 32-bit numbers, so the cosine of a vector with itself comes out up to a few ten-millionths off 1.
+# Within this it is 1: at SEMCACHE_THRESHOLD=1 the same vector is a hit, whichever way the last digit was rounded.
+SAME = 1e-6
+
 _MAX_AGE = re.compile(r"(?:^|,)\s*max-age\s*=\s*\"?(\d+)\"?\s*(?:,|$)")
 
 
@@ -122,6 +126,8 @@ async def decide(body: dict, headers, caller: str | None, *, s, store, embedder,
         m.too_old.inc()
     if found is not None:
         d.closest, d.similarity = found
+        if abs(d.similarity - 1.0) < SAME:
+            d.similarity = 1.0
         m.similarity.observe(d.similarity)
         if d.similarity >= s.threshold:
             why = conflict(key.question, d.closest.question, guards)

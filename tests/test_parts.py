@@ -343,7 +343,7 @@ async def test_an_entry_records_its_model_and_partition(store_kind):
 async def test_a_redis_entry_written_before_models_were_recorded_still_reads():
     import json
     store = make_store("redis")
-    old = {"scope": "s", "question": "q", "response": {"choices": []}, "created": 1.0}
+    old = {"scope": "s", "question": "q", "response": {"choices": []}, "created": store.clock()}
     await store.r.set(store._ek("x"), json.dumps(old))
     e = await store.get("x")
     assert e.question == "q" and (e.model, e.partition) == ("", "")
@@ -445,11 +445,47 @@ async def test_a_vector_set_search_looks_past_answers_that_expired():
 
     doc = {"scope": "s", "question": "q-live", "response": {"ok": 1}, "created": 1000.0}
     ranked = [(f"dead{i}".encode(), 0.99 - i / 1000) for i in range(7)] + [(b"live", 0.985)]
-    store = RedisStore(VectorSetOnly(ranked, {"live": doc}), ttl=3600, prefix="p")
+    store = RedisStore(VectorSetOnly(ranked, {"live": doc}), ttl=3600, prefix="p", clock=lambda: 1000.0)
     found = await store.search("s", np.zeros(4, dtype=np.float32))
     assert found is not None and found[0].question == "q-live"
     assert found[1] == pytest.approx(2 * 0.985 - 1)
     assert [e for e, _ in store.r.ranked] == [b"live"]          # the dead were removed on the way
+
+
+async def test_a_shorter_ttl_holds_for_the_answers_redis_already_has():
+    """Redis lets go of an answer after the TTL it was written with. With SEMCACHE_TTL_SECONDS lowered from a day to
+    ten minutes, semcache went on serving answers up to a day old."""
+    import json
+
+    from semcache.store import RedisStore
+
+    class Strings:
+        """One answer, written 700 seconds before the clock below, that Redis would keep for a day."""
+
+        def __init__(self):
+            self.removed = []
+
+        async def get(self, _k):
+            return json.dumps({"scope": "s", "question": "q", "response": {"ok": 1}, "created": 1000.0})
+
+        async def mget(self, keys):
+            return [await self.get(k) for k in keys]
+
+        async def scan_iter(self, match, count):
+            yield b"p:e:x"
+
+        async def execute_command(self, cmd, _key, *args):
+            if cmd == "VREM":
+                self.removed.append(args[0])
+            return [b"x", 1.0] if cmd == "VSIM" else None
+
+    for ttl, live in ((600, False), (700, False), (701, True), (86400, True)):
+        r = Strings()
+        store = RedisStore(r, ttl=ttl, prefix="p", clock=lambda: 1700.0)
+        assert (await store.get("x") is not None) == live, ttl
+        assert (await store.search("s", np.zeros(4, dtype=np.float32)) is not None) == live, ttl
+        assert [k async for k, _, _ in store.items()] == (["x"] if live else []), ttl
+        assert r.removed == ([] if live else ["x"]), ttl
 
 
 def test_the_name_on_the_question_is_part_of_the_scope():

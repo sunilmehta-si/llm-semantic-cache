@@ -56,6 +56,22 @@ async def test_the_threshold_is_the_boundary(store_kind):
     assert (await h.ask(OTHER)).headers["x-semcache"] == "semantic"   # 0.866 >= 0.86
 
 
+async def test_the_same_vector_is_a_hit_at_a_threshold_of_1():
+    """Unit vectors are rounded to 32 bits, so a vector times itself came out a little under 1 for one in three:
+    a hit or a miss by the rounding. Those a little over 1 fell outside the similarity histogram's last bucket."""
+    h = Harness(threshold=1.0)
+    for n in range(40):
+        asked, again = f"Where is parcel {n}", f"Where is parcel {n}?"
+        h.embedder.angles.update({asked: n * 2.2, again: n * 2.2})
+        await h.ask(asked, system=f"Shop {n}")
+        r = await h.ask(again, system=f"Shop {n}")
+        assert (r.headers["x-semcache"], r.headers.get("x-semcache-similarity")) == ("semantic", "1.0000"), n
+    assert h.metric("semcache_best_similarity_bucket", le="1.0") == h.metric("semcache_best_similarity_count") == 40
+    h.embedder.angles.update({"near": 0.5, "nearer": 0.0})                       # cos(0.5 degrees) is 0.99996
+    await h.ask("near")
+    assert (await h.ask("nearer")).headers["x-semcache"] == "miss"
+
+
 async def test_the_same_question_under_another_system_prompt_never_matches(store_kind):
     h = Harness(store_kind)
     await h.ask(Q, system="You are a support bot for Shop A.")

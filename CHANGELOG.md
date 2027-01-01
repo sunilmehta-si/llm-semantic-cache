@@ -6,10 +6,12 @@ On upgrade: a stored answer to a request that wrote a whole number with a point 
 again, so that request goes to the model once more. A model, fallback or embedding URL with a query (`?api-version=1`)
 is refused at start-up.
 
-Also refused at start-up: a key, admin token or client key that is not printable ASCII; a model, fallback or
-embedding URL no client can call (`http://10.0.0.300`, port 0, a space in the host); and an API key for a server whose
-URL names a user. With `SEMCACHE_FALLBACK_MODEL` set, answers from the fallback are not stored. Stored answers of a
-tenant whose header name is not ASCII are not found again. semcache no longer limits its connections to the model.
+Also refused at start-up: a key, admin token or client key that is not printable ASCII; a model, fallback or embedding
+URL no client can call (`http://10.0.0.300`, port 0, a space in the host); an API key for a server whose URL names a
+user; `SEMCACHE_REDIS_PASSWORD` beside a password in `SEMCACHE_REDIS_URL`; and a `SEMCACHE_PARTITION` header name no
+request can carry (`header:X Tenant`). With `SEMCACHE_FALLBACK_MODEL` set, answers from the fallback are not stored.
+Stored answers of a tenant whose header name is not ASCII are not found again. semcache no longer limits its
+connections to the model.
 
 ### Fixed
 
@@ -47,6 +49,13 @@ tenant whose header name is not ASCII are not found again. semcache no longer li
   time, and 0 for one under a second.
 - **The guard reads "Noël" as one word.** It was read as "no" and "l", which the negation check took for a "no".
 - `bench/overhead.py` refuses a `-n` it cannot measure (over 1,913, or under 1) instead of stopping half way.
+- **A shorter `SEMCACHE_TTL_SECONDS` holds for the answers Redis already has.** They were served for as long as the TTL
+  they were written with.
+- **A password in the Redis URL replaced `SEMCACHE_REDIS_PASSWORD`** without a word, so after a rotation the old one was
+  sent. Setting both now stops the start.
+- **The same vector is a hit at `SEMCACHE_THRESHOLD=1`.** About one in three missed by the rounding of 32-bit numbers.
+- **A partition header name no request can carry is refused at start-up.** semcache ran as a proxy that never cached.
+- **The guard tells `-$40` from `$40`**; the minus before a currency sign was dropped.
 
 ## [0.4.0] - 2026-12-24
 

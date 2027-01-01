@@ -232,7 +232,7 @@ Every setting is an environment variable. `semcache config` prints the ones in f
 | `SEMCACHE_TTL_SECONDS` | `3600` | how long an answer is served |
 | `SEMCACHE_MAX_ENTRIES` | `50000` | memory store only: past it the oldest answers go first |
 | `SEMCACHE_REDIS_URL` | `redis://localhost:6379/0` | the Redis 8 to use |
-| `SEMCACHE_REDIS_PASSWORD` | (none) | its password, kept out of the URL |
+| `SEMCACHE_REDIS_PASSWORD` | (none) | its password, kept out of the URL (set in both, semcache refuses to start) |
 | `SEMCACHE_REDIS_TIMEOUT` | `0.5` | seconds per Redis call; past it the request skips the cache |
 
 **Access**

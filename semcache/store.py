@@ -211,8 +211,13 @@ class RedisStore:
         return Entry(d["scope"], d["question"], d["response"], d["created"], d.get("model", ""),
                      d.get("partition", ""))   # entries written before 0.3.0 have neither
 
+    def _live(self, e: Entry | None) -> bool:
+        """Redis drops an answer after the TTL it was written with, which may be longer than the one in force now."""
+        return e is not None and self.clock() - e.created < self.ttl
+
     async def get(self, exact: str) -> Entry | None:
-        return self._entry(await self.r.get(self._ek(exact)))
+        e = self._entry(await self.r.get(self._ek(exact)))
+        return e if self._live(e) else None
 
     SEARCH_COUNT, SEARCH_ROUNDS = 5, 8
 
@@ -317,9 +322,9 @@ class RedisStore:
         if not keys:
             return
         for k, raw in zip(keys, await self.r.mget(keys), strict=True):
-            if raw is None:
-                continue
             e = self._entry(raw)
+            if not self._live(e):
+                continue
             exact = (k.decode() if isinstance(k, bytes) else k)[len(self.prefix) + 3:]
             try:
                 emb = await self.r.execute_command("VEMB", self._vk(e.scope), exact)
