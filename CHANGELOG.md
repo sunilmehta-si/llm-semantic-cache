@@ -62,6 +62,10 @@ connections to the model.
   said "miss" to questions the cache held an answer for.
 - The numbers check read the names 百度 and 什么 as 100 and 10, and sent such questions to the model. 三天 and 五天
   (three and five days) are still told apart.
+- Import, on Redis: a fresher answer stored while the import looks at the key stays. The look and the write were two
+  steps; they are one transaction now.
+- Export: an error while a vector is read from Redis cuts the export short. The answer was written without its vector,
+  and after an import it was never found by meaning again.
 
 ## [0.4.0] - 2026-12-24
 

@@ -126,12 +126,17 @@ class MemoryStore:
                 return e, float(sims[i])
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None,
+                  keep_fresher: bool = False) -> bool:
         """Store an answer. Without a vector (a question too long to embed safely) it can only be an exact hit.
-        created, for an imported answer, keeps its age, so it expires when it would have."""
-        if key.exact in self.entries:
-            self._drop(key.exact)
+        created, for an imported answer, keeps its age, so it expires when it would have. With keep_fresher a live
+        answer written after created stays, and the reply is False."""
         created = self.clock() if created is None else created
+        held = self.entries.get(key.exact)
+        if keep_fresher and self._live(held) and held.created > created:
+            return False
+        if held is not None:
+            self._drop(key.exact)
         self.entries[key.exact] = Entry(key.space, key.question, response, created, key.model, key.partition)
         self.puts[key.exact] = n = next(self.count)
         heapq.heappush(self.ages, (created, n, key.exact))
@@ -148,6 +153,7 @@ class MemoryStore:
         self._expire()
         while len(self.entries) > self.max_entries:
             self._drop(self._oldest())
+        return True
 
     def _expire(self):
         """Let go of expired answers from the oldest end, so one is not held, vector and all, until it is asked for
@@ -248,19 +254,37 @@ class RedisStore:
                 return None                         # every vector in the set was dead
         return None
 
-    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None):
+    async def put(self, key: CacheKey, vec: np.ndarray | None, response: dict, created: float | None = None,
+                  keep_fresher: bool = False) -> bool:
+        """As MemoryStore.put. With keep_fresher the look and the write are one step: an answer another request, or
+        another replica, stores in between makes Redis refuse the write, and the look is taken again."""
         now = self.clock()
         created = now if created is None else created
         ttl = max(1, int(self.ttl - (now - created)))   # an imported answer keeps the time it had left
         doc = json.dumps({"scope": key.space, "question": key.question, "response": response, "created": created,
                           "model": key.model, "partition": key.partition})
-        vk = self._vk(key.space)
-        async with self.r.pipeline(transaction=True) as p:
-            p.set(self._ek(key.exact), doc, ex=ttl)
+        ek, vk = self._ek(key.exact), self._vk(key.space)
+
+        def write(p):
+            p.set(ek, doc, ex=ttl)
             if vec is not None:
                 p.execute_command("VADD", vk, "FP32", vec.astype(np.float32).tobytes(), key.exact, "NOQUANT")
                 p.expire(vk, self.ttl)
+
+        async def write_unless_fresher(p) -> bool:
+            held = self._entry(await p.get(ek))
+            p.multi()
+            if self._live(held) and held.created > created:
+                return False
+            write(p)
+            return True
+
+        if keep_fresher:
+            return await self.r.transaction(write_unless_fresher, ek, value_from_callable=True)
+        async with self.r.pipeline(transaction=True) as p:
+            write(p)
             await p.execute()
+        return True
 
     async def delete(self, model: str | None = None, partition: str | None = None) -> int:
         """Remove the answers for a model, a partition, both, or (neither given) every answer. Returns how many.
@@ -328,7 +352,9 @@ class RedisStore:
             exact = (k.decode() if isinstance(k, bytes) else k)[len(self.prefix) + 3:]
             try:
                 emb = await self.r.execute_command("VEMB", self._vk(e.scope), exact)
-            except Exception:  # the set expired or never held it: the answer can only be an exact hit
+            except Exception as err:  # no set: it expired or never was, and the answer can only be an exact hit
+                if "key does not exist" not in str(err).lower() and "no such key" not in str(err).lower():
+                    raise                 # a timeout, say: the answer has a vector, and must not go out without it
                 emb = None
             vec = np.asarray([float(x) for x in emb], dtype=np.float32) if emb else None
             yield exact, e, vec

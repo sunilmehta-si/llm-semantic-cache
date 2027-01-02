@@ -202,12 +202,8 @@ def install(app: FastAPI, s, store, upstream, flight, embedder=None, guards=(), 
             if now - created >= s.ttl_seconds:
                 counts["expired"] += 1
                 return
-            held = await ask_store(store.get(key.exact))
-            if held is not None and held.created > created:
-                counts["older"] += 1
-                return
-            await ask_store(store.put(key, vec, response, created=created))
-            counts["imported"] += 1
+            stored = await ask_store(store.put(key, vec, response, created=created, keep_fresher=True))
+            counts["imported" if stored else "older"] += 1
 
         async for chunk in request.stream():
             buf += chunk

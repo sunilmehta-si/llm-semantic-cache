@@ -182,6 +182,45 @@ async def test_export_writes_every_answer_with_its_vector(store_kind):
     assert (await h.http.get("/admin/export")).status_code == 401
 
 
+async def test_an_export_from_redis_does_not_leave_out_a_vector_it_could_not_read():
+    # Any error at all was taken for a question without a vector. One read past SEMCACHE_REDIS_TIMEOUT and the answer
+    # was in the file without it: after the import it was never found by meaning again, and nothing said so.
+    import json
+
+    import pytest
+
+    from semcache.store import RedisStore
+    doc = json.dumps({"scope": "s", "question": "q", "response": {}, "created": 1000.0, "model": "m",
+                      "partition": ""}).encode()
+
+    class Redis:
+        """One answer; `vemb` is what the read of its vector gives."""
+
+        def __init__(self, vemb):
+            self.vemb = vemb
+
+        async def scan_iter(self, match, count):
+            yield b"p:e:a"
+
+        async def mget(self, keys):
+            return [doc]
+
+        async def execute_command(self, *args):
+            if isinstance(self.vemb, Exception):
+                raise self.vemb
+            return self.vemb
+
+    async def vectors(vemb):
+        store = RedisStore(Redis(vemb), ttl=3600, prefix="p", clock=lambda: 1000.0)
+        return [None if vec is None else vec.tolist() async for _, _, vec in store.items()]
+
+    assert await vectors([b"1", b"0"]) == [[1.0, 0.0]]
+    assert await vectors(None) == [None]                                # a long question: it never had one
+    assert await vectors(Exception("ERR key does not exist")) == [None]
+    with pytest.raises(TimeoutError):
+        await vectors(TimeoutError("Timeout reading from redis:6379"))
+
+
 async def test_export_then_import_carries_answers_to_another_store(store_kind):
     src = Harness("memory", admin_token="admin-secret")
     src.embedder.set(Q, 0.0)
@@ -476,6 +515,75 @@ async def test_an_import_does_not_replace_a_fresher_answer(store_kind):
     h.clock.t += 60                                         # and one written since is taken, as before
     assert await load(30) == {"imported": 1, "expired": 0, "older": 0, "bad": 0}
     assert await served() == "the old answer"
+
+
+async def test_an_import_does_not_replace_an_answer_stored_while_it_looked():
+    # On Redis the import read what was held and wrote in two steps. The model's answer to the same question, stored by
+    # another request in between, was replaced by the file's older one.
+    import json
+
+    from semcache.store import RedisStore
+    from tests.test_proxy import with_store
+
+    def doc(created, content):
+        return json.dumps({"scope": "s", "question": "q", "response": {"content": content}, "created": created,
+                           "model": "m", "partition": ""})
+
+    class Pipeline:
+        """Commands are queued, except a GET between WATCH and MULTI."""
+
+        def __init__(self, redis):
+            self.redis, self.queued = redis, []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def get(self, key):
+            return await self.redis.get(key)
+
+        def multi(self):
+            pass
+
+        def set(self, key, value, ex):
+            self.queued.append((key, value))
+
+        async def execute(self):
+            self.redis.held.update(self.queued)
+
+    class Redis:
+        """One more answer is stored right after the first read, as another request on another replica would."""
+
+        def __init__(self, arrives):
+            self.held, self.arrives, self.reads = {}, arrives, 0
+
+        async def get(self, key):
+            value, self.reads = self.held.get(key), self.reads + 1
+            if self.reads == 1:
+                self.held[key] = self.arrives
+            return value
+
+        def pipeline(self, transaction):
+            return Pipeline(self)
+
+        async def transaction(self, func, *watches, value_from_callable):
+            """As redis-py's: what func queues is written only if no watched key changed since, else func runs again."""
+            while True:
+                before, p = [self.held.get(k) for k in watches], Pipeline(self)
+                value = await func(p)
+                if before == [self.held.get(k) for k in watches]:
+                    await p.execute()
+                    return value
+
+    for age_of_the_other, outcome, served in ((0, "older", "the model's"), (900, "imported", "the file's")):
+        r = Redis(doc(1000.0 - age_of_the_other, "the model's"))
+        h = with_store(RedisStore(r, ttl=3600, prefix="p", clock=lambda: 1000.0), admin_token="admin-secret")
+        row = import_row(400.0, response={"choices": [], "content": "the file's"})
+        counts = (await h.http.post("/admin/import", content=json.dumps(row).encode(), headers=ADMIN)).json()
+        assert counts == {"imported": 0, "expired": 0, "older": 0, "bad": 0, outcome: 1}
+        assert json.loads(r.held["p:e:" + "a" * 64])["response"]["content"] == served
 
 
 async def test_a_tenant_whose_name_is_not_ascii_is_found_by_its_name():
