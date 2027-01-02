@@ -182,6 +182,45 @@ async def test_export_writes_every_answer_with_its_vector(store_kind):
     assert (await h.http.get("/admin/export")).status_code == 401
 
 
+async def test_an_export_from_redis_does_not_leave_out_a_vector_it_could_not_read():
+    # Any error at all was taken for a question without a vector. One read past SEMCACHE_REDIS_TIMEOUT and the answer
+    # was in the file without it: after the import it was never found by meaning again, and nothing said so.
+    import json
+
+    import pytest
+
+    from semcache.store import RedisStore
+    doc = json.dumps({"scope": "s", "question": "q", "response": {}, "created": 1000.0, "model": "m",
+                      "partition": ""}).encode()
+
+    class Redis:
+        """One answer; `vemb` is what the read of its vector gives."""
+
+        def __init__(self, vemb):
+            self.vemb = vemb
+
+        async def scan_iter(self, match, count):
+            yield b"p:e:a"
+
+        async def mget(self, keys):
+            return [doc]
+
+        async def execute_command(self, *args):
+            if isinstance(self.vemb, Exception):
+                raise self.vemb
+            return self.vemb
+
+    async def vectors(vemb):
+        store = RedisStore(Redis(vemb), ttl=3600, prefix="p", clock=lambda: 1000.0)
+        return [None if vec is None else vec.tolist() async for _, _, vec in store.items()]
+
+    assert await vectors([b"1", b"0"]) == [[1.0, 0.0]]
+    assert await vectors(None) == [None]                                # a long question: it never had one
+    assert await vectors(Exception("ERR key does not exist")) == [None]
+    with pytest.raises(TimeoutError):
+        await vectors(TimeoutError("Timeout reading from redis:6379"))
+
+
 async def test_export_then_import_carries_answers_to_another_store(store_kind):
     src = Harness("memory", admin_token="admin-secret")
     src.embedder.set(Q, 0.0)

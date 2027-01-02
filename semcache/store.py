@@ -352,7 +352,9 @@ class RedisStore:
             exact = (k.decode() if isinstance(k, bytes) else k)[len(self.prefix) + 3:]
             try:
                 emb = await self.r.execute_command("VEMB", self._vk(e.scope), exact)
-            except Exception:  # the set expired or never held it: the answer can only be an exact hit
+            except Exception as err:  # no set: it expired or never was, and the answer can only be an exact hit
+                if "key does not exist" not in str(err).lower() and "no such key" not in str(err).lower():
+                    raise                 # a timeout, say: the answer has a vector, and must not go out without it
                 emb = None
             vec = np.asarray([float(x) for x in emb], dtype=np.float32) if emb else None
             yield exact, e, vec
